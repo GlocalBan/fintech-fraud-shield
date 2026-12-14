@@ -1,0 +1,7 @@
+**
+!pyproject.toml
+!uv.lock
+!backend
+!backend/**
+backend/**/__pycache__/
+backend/**/*.pyc

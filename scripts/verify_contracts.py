@@ -1,11 +1,11 @@
 """Validate the v1.0 contract files and internal or allowlisted references."""
 import hashlib
 import json
-from pathlib import Path
 import tomllib
+from pathlib import Path
 
-from jsonschema import Draft202012Validator
 import yaml
+from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT / "contracts"

@@ -1,9 +1,9 @@
 """Fail CI on forbidden source patterns and ineffective workflow definitions."""
 import ast
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SPLITTERS = {"train_test_split", "KFold", "StratifiedKFold"}
@@ -59,7 +59,7 @@ def inspect_python(source, kind):
     for node in nodes:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and name(node.func) in QUERIES:
             receiver = dotted(node.func.value)
-            if receiver and re.search(r"(?:^|[._])(?:db|session)$", receiver, re.I):
+            if receiver and re.search(r"(?:^|[._])(?:db|session)$", receiver, re.IGNORECASE):
                 sessions.add(receiver)
         if isinstance(node, ast.AsyncWith):
             for item in node.items:
@@ -105,9 +105,8 @@ def inspect_python(source, kind):
         if isinstance(node, ast.Call) and (
             name(node.func) == "gather" or isinstance(node.func, ast.Attribute)
             and name(node.func) == "create_task" and dotted(node.func.value) in groups
-        ):
-            if any(session_capture(arg, set()) for arg in [*node.args, *(kw.value for kw in node.keywords)]):
-                yield node.lineno, "Give each concurrent coroutine its own AsyncSession"
+        ) and any(session_capture(arg, set()) for arg in [*node.args, *(kw.value for kw in node.keywords)]):
+            yield node.lineno, "Give each concurrent coroutine its own AsyncSession"
         if not isinstance(node, (ast.Try, ast.TryStar)):
             continue
         first, *rest = node.body
