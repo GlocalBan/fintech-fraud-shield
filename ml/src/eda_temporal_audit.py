@@ -1,4 +1,4 @@
-﻿"""Report observed elapsed-week fraud rates from local IEEE-CIS and ULB CSVs."""
+"""Report observed elapsed-week fraud rates from local IEEE-CIS and ULB CSVs."""
 
 import argparse
 import json
@@ -94,4 +94,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
