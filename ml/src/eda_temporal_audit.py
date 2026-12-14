@@ -1,4 +1,4 @@
-"""Report observed elapsed-week fraud rates from local IEEE-CIS and ULB CSVs."""
+﻿"""Report observed elapsed-week fraud rates from local IEEE-CIS and ULB CSVs."""
 
 import argparse
 import json
@@ -9,8 +9,8 @@ import duckdb
 
 ROOT = Path(__file__).resolve().parents[2]
 INPUTS = {
-    "ieee-cis": ("train_transaction.csv", "TransactionDT", "isFraud"),
-    "ulb": ("creditcard.csv", "Time", "Class"),
+    "ieee-cis": ("ieee-cis/train_transaction.csv", "TransactionDT", "isFraud"),
+    "ulb": ("ulb/creditcard.csv", "Time", "Class"),
 }
 WEEK_SECONDS = 7 * 24 * 60 * 60
 
@@ -94,3 +94,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
