@@ -41,9 +41,21 @@ def compose_service():
 
 @contextmanager
 def _compose_service(name, port, service, *, variables=None):
+    with _compose_stack({name: (port, service)}, variables=variables) as ports:
+        yield ports[name]
+
+
+@pytest.fixture(scope="module")
+def compose_stack():
+    return _compose_stack
+
+
+@contextmanager
+def _compose_stack(services, *, variables=None):
+    name = "-".join(services)
     exit_code, version, error = docker("info", "--format", "{{.ServerVersion}}", check=False)
     if exit_code:
-        if name == "redis":
+        if "redis" in services:
             pytest.fail(f"NOT_VERIFIED (Docker daemon unavailable, exit={exit_code}): {error.strip()}")
         pytest.skip(f"NOT_VERIFIED (Docker daemon unavailable, exit={exit_code}): {error.strip()}")
     project = f"fraud-{name}-{uuid4().hex[:12]}"
@@ -53,8 +65,11 @@ def _compose_service(name, port, service, *, variables=None):
         "COMPOSE_DISABLE_ENV_FILE": "1",
         **(variables or {}),
     }
-    config = {**service, "ports": [{"target": port, "host_ip": "127.0.0.1"}]}
-    document = json.dumps({"services": {name: config}, "volumes": {"data": {}}})
+    config = {
+        key: {**service, "ports": [{"target": port, "host_ip": "127.0.0.1"}]}
+        for key, (port, service) in services.items()
+    }
+    document = json.dumps({"services": config, "volumes": {"data": {}}})
 
     def compose(*args, check=True):
         return docker("compose", "-f", "-", *args, env=env, document=document, check=check)
@@ -62,9 +77,12 @@ def _compose_service(name, port, service, *, variables=None):
     try:
         result, _, _ = compose("up", "-d", "--wait", "--wait-timeout", "90")
         print(f"Docker {version.strip()}, isolated {name} up exit={result}")
-        _, address, _ = compose("port", name, str(port))
-        assert address.startswith("127.0.0.1:")
-        yield int(address.strip().rsplit(":", 1)[1])
+        ports = {}
+        for key, (port, _) in services.items():
+            _, address, _ = compose("port", key, str(port))
+            assert address.startswith("127.0.0.1:")
+            ports[key] = int(address.strip().rsplit(":", 1)[1])
+        yield ports
     finally:
         down, _, error = compose("down", "--volumes", "--remove-orphans", check=False)
         label = f"label=com.docker.compose.project={project}"

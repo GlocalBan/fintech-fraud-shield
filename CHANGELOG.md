@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Added the PR-06 ONNX scoring service, selective TreeSHAP, risk rules, review cases and isolated shadow inference. The frozen score DTO stays unchanged. Cases expose top_reasons.
+- Migration 0002_scoring adds model thresholds, explanation storage and a transactional outbox for replay and Redis recovery. Apply migrations before startup. Set FRAUD_DATABASE_URL and FRAUD_REDIS_URL via the process environment.
+- After WAVE_03 export, run `python -m ml.src.pack_serving` before the integration suite and backend image build. The local packed bundle in `ml/artifacts/runtime` contains both explainers. Only use trusted artifacts. Set MODEL_ARTIFACTS_DIR to select a bundle.
+- Operational endpoints outside the frozen OpenAPI are GET /healthz, /readyz, /metrics and /v1/models plus POST /v1/models/{version}/promote and /v1/models/{version}/rollback. Rollback takes the replacement challenger version returned by promotion. Retired rows remain terminal.
+- Keep model and rule mutation endpoints on a restricted network. Production promotion remains on hold pending independent financial validation.
+
 - Added IEEE-CIS and ULB temporal audits, purged holdouts and a six-arm IEEE-CIS benchmark with MLflow tracking and paired confidence intervals.
 - Added validation-only calibration, cost thresholds, tensor-only ONNX export for two families and selective TreeSHAP. Rebuild local artifacts before running the parity suite.
 - Recorded financial and detection limitations in the model card and ablation study.

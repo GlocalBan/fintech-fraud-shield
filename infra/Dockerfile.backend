@@ -4,16 +4,24 @@ WORKDIR /build
 COPY pyproject.toml uv.lock ./
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_LINK_MODE=copy
 RUN uv sync --frozen --no-default-groups --group serving --no-install-project
+# Only the TreeSHAP kernel is required for the portable explainer.
+RUN uv pip install --no-deps --target /kernel shap==0.54.1 && \
+    mkdir /opt/venv/lib/python3.12/site-packages/shap && \
+    cp /kernel/shap/_cext*.so /opt/venv/lib/python3.12/site-packages/shap/ && \
+    cp -r /kernel/shap-*.dist-info /opt/venv/lib/python3.12/site-packages/
+
+# The Python binding links ONNX Runtime statically. Keep the standalone C API in the builder.
+RUN mv /opt/venv/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime.so.* /kernel/
 
 FROM python:3.12-slim AS runtime
 RUN groupadd --gid 10001 fraud && useradd --uid 10001 --gid 10001 --no-create-home fraud
-ENV PATH="/opt/venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PATH="/opt/venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MODEL_ARTIFACTS_DIR=/app/ml/artifacts/runtime
 WORKDIR /app
 COPY --from=dependencies /opt/venv /opt/venv
 COPY backend ./backend
 COPY shared/*.py ./shared/
-COPY contracts/feature-contract.json ./contracts/
-COPY ml/configs/features.yaml ./ml/configs/
+COPY contracts/ ./contracts/
+COPY ml/ ./ml/
 USER 10001:10001
 EXPOSE 8000
 CMD ["uvicorn", "backend.app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

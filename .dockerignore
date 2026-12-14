@@ -8,4 +8,9 @@ backend/**/*.pyc
 !shared
 !shared/*.py
 !contracts/feature-contract.json
+!contracts/decision-policy.json
+!contracts/state-machines/*.json
 !ml/configs/features.yaml
+!ml/artifacts/runtime/*.onnx
+!ml/artifacts/runtime/*.joblib
+!ml/artifacts/runtime/metadata.json

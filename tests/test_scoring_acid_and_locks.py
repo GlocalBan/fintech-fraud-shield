@@ -1,0 +1,388 @@
+"""PR-06 acceptance drills over real PostgreSQL, Redis and the ASGI transport."""
+
+import asyncio
+import json
+import secrets
+import time
+from collections import Counter
+from pathlib import Path
+
+import httpx
+import numpy as np
+import pytest
+import pytest_asyncio
+import yaml
+from alembic import command
+from alembic.config import Config
+from jsonschema import Draft202012Validator
+from redis.exceptions import RedisError
+from referencing import Registry
+from referencing.jsonschema import DRAFT202012
+from sqlalchemy import text
+from sqlalchemy.engine import URL
+
+from backend.app.core.config import Settings
+from backend.app.db.session import Database
+from backend.app.main import create_app
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "https://contracts.invalid/"
+SPEC = yaml.safe_load((ROOT / "contracts/openapi.yaml").read_text(encoding="utf-8"))
+resources = Registry().with_resource(BASE + "openapi.yaml", DRAFT202012.create_resource(SPEC))
+for filename in ("decision-policy.json", "feature-contract.json"):
+    schema = json.loads((ROOT / "contracts" / filename).read_text(encoding="utf-8"))
+    resources = resources.with_resource(BASE + filename, DRAFT202012.create_resource(schema))
+
+
+def check(response, method, path, status):
+    assert response.status_code == status, response.text[:250]
+    target = SPEC["paths"][path][method]["responses"][str(status)]
+    if "$ref" in target:
+        target = SPEC["components"]["responses"][target["$ref"].split("/")[-1]]
+    ref = target["content"]["application/json"]["schema"]["$ref"]
+    Draft202012Validator({"$ref": BASE + "openapi.yaml" + ref}, registry=resources).validate(response.json())
+    return response.json()
+
+
+@pytest.fixture(scope="module")
+def stack(compose_stack):
+    secret = secrets.token_urlsafe(24)
+    services = {
+        "postgres": (
+            5432,
+            {
+                "image": "postgres:17-alpine",
+                "mem_limit": "512m",
+                "environment": {
+                    "POSTGRES_USER": "fraud",
+                    "POSTGRES_DB": "fraud",
+                    "POSTGRES_PASSWORD": "${TEST_DB_PASSWORD:?}",
+                },
+                "healthcheck": {
+                    "test": ["CMD", "pg_isready", "-U", "fraud", "-d", "fraud"],
+                    "interval": "1s",
+                    "timeout": "3s",
+                    "retries": 30,
+                },
+            },
+        ),
+        "redis": (
+            6379,
+            {
+                "image": "redis:7-alpine",
+                "mem_limit": "256m",
+                "healthcheck": {"test": ["CMD", "redis-cli", "ping"], "interval": "1s", "timeout": "3s", "retries": 30},
+            },
+        ),
+    }
+    with compose_stack(services, variables={"TEST_DB_PASSWORD": secret}) as ports:
+        url = URL.create(
+            "postgresql+asyncpg",
+            username="fraud",
+            password=secret,
+            host="127.0.0.1",
+            port=ports["postgres"],
+            database="fraud",
+        )
+        config = Config(str(ROOT / "backend/alembic.ini"))
+        config.attributes["database_url"] = url
+        command.upgrade(config, "head")
+        yield Settings(
+            database_url=url.render_as_string(hide_password=False),
+            redis_url=f"redis://127.0.0.1:{ports['redis']}/0",
+            model_artifacts_dir=ROOT / "ml/artifacts/runtime",
+        )
+
+
+@pytest_asyncio.fixture
+async def live(stack):
+    db = Database(stack.database_url.get_secret_value())
+    try:
+        async with db.transaction() as session:
+            await session.execute(text("TRUNCATE transactions,model_versions,risk_rules CASCADE"))
+    finally:
+        await db.dispose()
+    app = create_app(stack)
+    async with (
+        asyncio.timeout(180),
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        assert (await client.get("/readyz")).status_code == 200
+        state = app.state
+        await state.redis.flushdb()
+        yield client, state
+    assert state.shadow.worker.done()
+
+
+def body(tx, amount=120):
+    return {
+        "external_tx_id": tx,
+        "amount": amount,
+        "card_uid": "card_" + tx,
+        "tx_timestamp": "2026-12-01T11:00:00Z",
+        "features": {
+            "TransactionAmt": amount,
+            "ProductCD": "W",
+            "card1": 2001,
+            "addr1": 110,
+            "P_emaildomain": "gmail.com",
+        },
+    }
+
+
+def post(client, tx, amount=120, key=None):
+    return client.post("/v1/scoring", json=body(tx, amount), headers={"Idempotency-Key": key or "key-" + tx})
+
+
+async def set_rule(client, key, action, minimum):
+    payload = {
+        "rule_id": key,
+        "priority": 1 if action == "BLOCK" else 2,
+        "action": action,
+        "enabled": True,
+        "all": [{"field": "amount", "op": "gte", "value": minimum}],
+    }
+    response = await client.put("/v1/rules/" + key, json=payload)
+    assert check(response, "put", "/v1/rules/{rule_id}", 200) == payload
+
+
+async def counts(state):
+    async with state.db.session() as session:
+        return tuple(
+            (
+                await session.execute(
+                    text("""SELECT
+            (SELECT count(*) FROM transactions),(SELECT count(*) FROM fraud_predictions),
+            (SELECT count(*) FROM review_cases),(SELECT count(*) FROM scoring_outbox),
+            (SELECT count(*) FROM shadow_predictions)""")
+                )
+            ).one()
+        )
+
+
+async def race(factory):
+    async with asyncio.TaskGroup() as group:
+        tasks = [group.create_task(factory()) for _ in range(20)]
+    return [t.result() for t in tasks]
+
+
+@pytest.mark.asyncio
+async def test_idempotency(live):
+    client, state = live
+    await set_rule(client, "FORCE_REVIEW", "REVIEW", 100)
+    replies = await race(lambda: post(client, "same"))
+    for response in replies:
+        assert check(response, "post", "/v1/scoring", 200)["decision"] == "REVIEW"
+    assert len({r.content for r in replies}) == 1
+    await state.shadow.queue.join()
+    assert await counts(state) == (1, 1, 1, 1, 1)
+    assert await state.redis.zcard("{velocity}:card:card_same") == 1
+    check(await post(client, "same", 121), "post", "/v1/scoring", 409)
+    check(await post(client, "same", key="other"), "post", "/v1/scoring", 409)
+    check(await post(client, "different", key="key-same"), "post", "/v1/scoring", 409)
+    assert await counts(state) == (1, 1, 1, 1, 1)
+    print("Idempotency 20 identical 200, tx/pred/case/event/shadow=1/1/1/1/1, Redis=1")
+
+
+@pytest.mark.asyncio
+async def test_case_lock(live):
+    client, state = live
+    await set_rule(client, "HARD_BLOCK", "BLOCK", 0)
+    check(await post(client, "lock"), "post", "/v1/scoring", 200)
+    page = check(await client.get("/v1/cases"), "get", "/v1/cases", 200)
+    case = page["items"][0]
+    assert case["state"] == "OPEN" and case["version"] == 1 and len(case["top_reasons"]) == 3
+    url = "/v1/cases/" + case["case_id"]
+    change = {"event": "resolve", "expected_version": 1}
+    path = "/v1/cases/{case_id}"
+    check(await client.patch(url, json=change), "patch", path, 409)
+    # A version-1 imported IN_REVIEW fixture exercises resolve. OPEN requires claim first.
+    async with state.db.transaction() as session:
+        await session.execute(text("UPDATE review_cases SET state='IN_REVIEW'"))
+    replies = await race(lambda: client.patch(url, json=change))
+    assert Counter(r.status_code for r in replies) == {200: 1, 409: 19}
+    for r in replies:
+        check(r, "patch", path, r.status_code)
+    async with state.db.session() as session:
+        assert tuple((await session.execute(text("SELECT state,version FROM review_cases"))).one()) == ("RESOLVED", 2)
+    print("Resolve v1 20 requests -> 1x200 19x409 RESOLVED v2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["transactions", "fraud_predictions"])
+async def test_mid_transaction_rollback(live, table):
+    client, state = live
+    await set_rule(client, "FORCE_REVIEW", "REVIEW", 0)
+    async with state.db.transaction() as session:
+        await session.execute(
+            text("""CREATE OR REPLACE FUNCTION fail_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'controlled failure'; END $$""")
+        )
+        await session.execute(
+            text(f"CREATE TRIGGER injected AFTER INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION fail_insert()")
+        )
+    try:
+        check(await post(client, "rollback"), "post", "/v1/scoring", 503)
+        assert await counts(state) == (0, 0, 0, 0, 0)
+        assert await state.redis.dbsize() == 0
+        print("Rollback after", table, "0 orphans")
+    finally:
+        async with state.db.transaction() as session:
+            await session.execute(text(f"DROP TRIGGER injected ON {table}"))
+
+
+@pytest.mark.asyncio
+async def test_projection_repair(live, monkeypatch):
+    client, state = live
+    original = state.store.lookup
+
+    async def offline(**kw):
+        if not kw.get("read_only"):
+            raise RedisError("injected")
+        return await original(**kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state.store, "lookup", offline)
+        check(await post(client, "pending"), "post", "/v1/scoring", 503)
+    assert (await counts(state))[:2] == (1, 1)
+    check(await post(client, "pending"), "post", "/v1/scoring", 200)
+    assert await state.redis.zcard("{velocity}:card:card_pending") == 1
+    assert (await counts(state))[:2] == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_shadow_isolation(live, monkeypatch, caplog):
+    client, state = live
+    original = state.registry.predict
+    check(await post(client, "healthy"), "post", "/v1/scoring", 200)
+    await state.shadow.queue.join()
+    assert (await counts(state))[-1] == 1
+    before = state.shadow_errors._value.get()
+
+    def broken(role, row):
+        if role == "challenger":
+            raise RuntimeError("sensitive-payload")
+        return original(role, row)
+
+    monkeypatch.setattr(state.registry, "predict", broken)
+    check(await post(client, "broken"), "post", "/v1/scoring", 200)
+    await state.shadow.queue.join()
+    assert state.shadow_errors._value.get() == before + 1
+    assert "shadow_score_failed" in caplog.text and "sensitive-payload" not in caplog.text
+
+    def slow(role, row):
+        if role == "challenger":
+            time.sleep(5)
+        return original(role, row)
+
+    monkeypatch.setattr(state.registry, "predict", slow)
+    start = time.perf_counter()
+    check(await post(client, "slow"), "post", "/v1/scoring", 200)
+    ms = (time.perf_counter() - start) * 1000
+    assert ms < 1000
+    await state.shadow.queue.join()
+    assert state.shadow_errors._value.get() == before + 2
+    assert (await counts(state))[-1] == 1
+    assert "fraud_shadow_errors_total 2.0" in (await client.get("/metrics")).text
+    print(f"Shadow error + 5s delay -> 200 primary {ms:.3f} ms, errors=2 healthy=1")
+
+
+@pytest.mark.asyncio
+async def test_model_lifecycle(live):
+    client, state = live
+    models = (await client.get("/v1/models")).json()
+    initial = next(m for m in models if m["state"] == "CHAMPION")
+    candidate = next(m for m in models if m["state"] == "CHALLENGER")
+    url = "/v1/models/" + candidate["model_version"] + "/promote"
+    r = await client.post(url)
+    assert r.status_code == 200
+    assert (await client.post(url)).status_code == 409
+    current = check(await post(client, "after"), "post", "/v1/scoring", 200)
+    assert current["model_version"] == candidate["model_version"]
+    assert current["calibrated_prob"] == pytest.approx(0.01217118178, abs=1e-7)
+    replacement = r.json()["challenger"]["model_version"]
+    restored = await client.post("/v1/models/" + replacement + "/rollback")
+    assert restored.status_code == 200 and restored.json()["champion"]["model_version"] == replacement
+    assert (await client.post("/v1/models/" + initial["model_version"] + "/promote")).status_code == 409
+    async with state.db.transaction() as session:
+        await session.execute(
+            text("UPDATE model_versions SET threshold_review=.001,threshold_block=.01 WHERE state='CHAMPION'")
+        )
+    assert check(await post(client, "custom"), "post", "/v1/scoring", 200)["decision"] == "BLOCK"
+    async with state.db.transaction() as session:
+        await session.execute(text("UPDATE model_versions SET schema_hash=repeat('0',64) WHERE state='CHAMPION'"))
+    check(await post(client, "bad-schema"), "post", "/v1/scoring", 503)
+    assert (await client.get("/readyz")).status_code == 503
+    print("Promotion, rollback, threshold refresh and schema gate passed")
+
+
+@pytest.mark.asyncio
+async def test_conformance_and_latency(live):
+    client, state = live
+    check(await client.post("/v1/scoring", json=body("test")), "post", "/v1/scoring", 400)
+    for bad in ("NaN", "Infinity", -1, 1.001, True):
+        check(await post(client, "bad", bad), "post", "/v1/scoring", 422)
+    for param in ("limit", "page"):
+        for bad in ["0", "-1", "3.0", "NaN", "Infinity", "100001"]:
+            check(await client.get("/v1/cases", params={param: bad}), "get", "/v1/cases", 400)
+    check(await client.get("/v1/cases?limit=101"), "get", "/v1/cases", 400)
+    await set_rule(client, "FORCE_REVIEW", "REVIEW", 200)
+    await set_rule(client, "HARD_BLOCK", "BLOCK", 300)
+    rules = check(await client.get("/v1/rules"), "get", "/v1/rules", 200)
+    assert rules[0]["rule_id"] == "HARD_BLOCK"
+    check(await client.put("/v1/rules/wrong", json=rules[0]), "put", "/v1/rules/{rule_id}", 422)
+    for action, amount in [("APPROVE", 120), ("REVIEW", 200), ("BLOCK", 300)]:
+        elapsed = []
+        for i in range(33):
+            start = time.perf_counter_ns()
+            response = await post(client, f"{action}-{i}", amount)
+            delay = (time.perf_counter_ns() - start) / 1e6
+            assert check(response, "post", "/v1/scoring", 200)["decision"] == action
+            if i >= 3:
+                elapsed.append(delay)
+        print(f"{action} ASGI n=30 p95_ms={np.percentile(elapsed, 95):.3f}")
+    assert len(check(await client.get("/v1/cases?limit=10"), "get", "/v1/cases", 200)["items"]) == 10
+    assert (await counts(state))[:4] == (99, 99, 66, 99)
+
+
+@pytest.mark.asyncio
+async def test_shadow_db_failure(live):
+    client, state = live
+    async with state.db.transaction() as session:
+        await session.execute(text("ALTER TABLE shadow_predictions ADD CONSTRAINT fail_shadow CHECK(false) NOT VALID"))
+    try:
+        check(await post(client, "shadow-db"), "post", "/v1/scoring", 200)
+        await state.shadow.queue.join()
+        assert state.shadow_errors._value.get() == 1
+        assert await counts(state) == (1, 1, 0, 1, 0)
+        print("Shadow SQL error isolated, 1 primary prediction, error metric=1")
+    finally:
+        async with state.db.transaction() as session:
+            await session.execute(text("ALTER TABLE shadow_predictions DROP CONSTRAINT fail_shadow"))
+
+
+@pytest.mark.asyncio
+async def test_missing_projection_and_claim(live):
+    client, state = live
+    check(await post(client, "previous"), "post", "/v1/scoring", 200)
+    await state.redis.flushdb()
+    rule = {
+        "rule_id": "velocity",
+        "action": "REVIEW",
+        "priority": 1,
+        "enabled": True,
+        "all": [{"field": "card_tx_count_1h", "op": "gte", "value": 1}],
+    }
+    check(await client.put("/v1/rules/velocity", json=rule), "put", "/v1/rules/{rule_id}", 200)
+    payload = {**body("later"), "card_uid": "card_previous", "tx_timestamp": "2026-12-01T11:00:01Z"}
+    r = await client.post("/v1/scoring", json=payload, headers={"Idempotency-Key": "later"})
+    assert check(r, "post", "/v1/scoring", 200)["decision"] == "REVIEW"
+    assert await state.redis.zcard("{velocity}:card:card_previous") == 2
+    item = check(await client.get("/v1/cases"), "get", "/v1/cases", 200)["items"][0]
+    path = "/v1/cases/" + item["case_id"]
+    replies = await race(lambda: client.patch(path, json={"event": "claim", "expected_version": 1}))
+    assert Counter(r.status_code for r in replies) == {200: 1, 409: 19}
+    response = await client.patch(path, json={"event": "resolve", "expected_version": 2})
+    assert check(response, "patch", "/v1/cases/{case_id}", 200)["version"] == 3
+    print("History recovered after Redis reset, claim v1 -> resolve v2 -> RESOLVED v3")

@@ -1,0 +1,102 @@
+import json
+from unittest.mock import Mock
+
+import joblib
+import numpy as np
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from backend.app.core.config import Settings
+from backend.app.main import create_app
+from backend.app.ml.serving import Registry
+from backend.app.services.model_service import transition
+from backend.app.services.rule_engine import decide
+from shared.feature_spec import ROOT
+
+BUNDLE = ROOT / "ml/artifacts"
+FEATURES = {"TransactionAmt": 120, "ProductCD": "W", "card1": 2001, "addr1": 110, "P_emaildomain": "gmail.com"}
+BODY = {
+    "external_tx_id": "demo",
+    "tx_timestamp": "2026-12-01T11:00:00Z",
+    "card_uid": "card_2001_addr_110",
+    "amount": 120,
+    "features": FEATURES,
+}
+
+
+def test_registry_and_selective_explanations():
+    registry = Registry(BUNDLE)
+    row = registry.vector(FEATURES, dict.fromkeys(registry.order[5:], 0))
+    assert row.dtype == np.float32 and row.tolist() == [[120, 4, 2001, 110, 16, 0, 0, 0, 0, 0, 0, 0]]
+    assert registry.predict("champion", row) == pytest.approx(0.016230132079695547, abs=1e-7)
+    assert registry.predict("challenger", row) == pytest.approx(0.012171181782489203, abs=1e-7)
+    shap = registry.explainers["champion"]
+    registry.explainers["champion"] = Mock(wraps=shap)
+    assert registry.reasons("champion", row, "APPROVE") == []
+    registry.explainers["champion"].shap_values.assert_not_called()
+    expected = np.ravel(joblib.load(BUNDLE / "shap_explainer.joblib").shap_values(row))
+    for action in ["BLOCK", "REVIEW"]:
+        top = registry.reasons("champion", row, action)
+        assert [e["feature"] for e in top] == [registry.order[i] for i in np.argsort(-abs(expected))[:3]]
+        for e in top:
+            assert e["direction"] == ("UP" if e["contribution"] > 0 else "DOWN")
+            assert e["contribution"] == pytest.approx(expected[registry.order.index(e["feature"])], abs=1e-8)
+    assert registry.vector(
+        {**FEATURES, "addr1": None, "P_emaildomain": "unknown.xyz"}, dict.fromkeys(registry.order[5:], 0)
+    )[0, 3:5].tolist() == [-1, -1]
+
+
+def test_first_match_and_missing_fields():
+    rule = {
+        "priority": 2,
+        "rule_id": "HARD_BLOCK",
+        "enabled": True,
+        "action": "BLOCK",
+        "all": [{"field": "amount", "op": "gte", "value": 10}],
+    }
+    force = {**rule, "rule_id": "FORCE_REVIEW", "action": "REVIEW"}
+    assert decide(0.01, 0.1, 0.9, {"amount": 10}, [rule, force]) == "REVIEW"
+    assert decide(0.01, 0.1, 0.9, {"amount": 10}, [force, {**rule, "priority": 1}]) == "BLOCK"
+    assert decide(0.01, 0.1, 0.9, {}, [rule]) == "APPROVE"
+    assert decide(0.01, 0.1, 0.9, {"amount": "10"}, [rule]) == "APPROVE"
+    assert decide(0.1, 0.1, 0.9, {"amount": 10}, [{**rule, "enabled": False}]) == "REVIEW"
+    assert decide(0.9, 0.1, 0.9, {}, []) == "BLOCK"
+
+
+@pytest.mark.parametrize(
+    "machine,state,event,target",
+    [
+        ("review-case-state", "OPEN", "claim", "IN_REVIEW"),
+        ("review-case-state", "OPEN", "resolve", None),
+        ("review-case-state", "RESOLVED", "claim", None),
+        ("model-lifecycle", "CHALLENGER", "promote", "CHAMPION"),
+        ("model-lifecycle", "RETIRED", "promote", None),
+    ],
+)
+def test_transition(machine, state, event, target):
+    if target:
+        assert transition(machine, state, event) == target
+    else:
+        with pytest.raises(HTTPException) as error:
+            transition(machine, state, event)
+        assert error.value.status_code == 409
+
+
+@pytest.mark.parametrize("defect", ["missing", "hash", "corrupt"])
+def test_invalid_artifact_fail_closed(tmp_path, monkeypatch, defect):
+    meta = json.loads((BUNDLE / "metadata.json").read_text(encoding="utf-8"))
+    if defect == "hash":
+        meta["schema_hash"] = "0" * 64
+    if defect == "corrupt":
+        for name in ("champion.onnx", "challenger.onnx", "calibrator.joblib", "shap_explainer.joblib"):
+            (tmp_path / name).write_bytes((BUNDLE / name).read_bytes())
+        (tmp_path / "champion.onnx").write_bytes(b"broken")
+    (tmp_path / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    monkeypatch.setenv("MODEL_ARTIFACTS_DIR", str(tmp_path))
+    with TestClient(create_app(Settings())) as client:
+        assert client.get("/healthz").status_code == 503
+        assert client.get("/readyz").status_code == 503
+        response = client.post("/v1/scoring", json=BODY, headers={"Idempotency-Key": "sample"})
+        assert response.status_code == 503
+        assert response.json()["code"] == ("SCHEMA_HASH_MISMATCH" if defect == "hash" else "DEPENDENCY_UNAVAILABLE")

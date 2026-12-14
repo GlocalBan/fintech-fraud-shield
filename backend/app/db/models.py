@@ -16,6 +16,12 @@ class ModelVersion(Base):
     __table_args__ = (
         CheckConstraint("state IN ('CANDIDATE', 'CHALLENGER', 'CHAMPION', 'RETIRED')", name="ck_model_state"),
         CheckConstraint("schema_hash ~ '^[a-f0-9]{64}$'", name="ck_model_schema_hash"),
+        CheckConstraint(
+            "(threshold_review IS NULL AND threshold_block IS NULL) OR "
+            "(threshold_review IS NOT NULL AND threshold_block IS NOT NULL AND 0 < threshold_review "
+            "AND threshold_review < threshold_block AND threshold_block < 1)",
+            name="ck_model_thresholds",
+        ),
         Index("model_one_champion", "state", unique=True, postgresql_where=text("state = 'CHAMPION'")),
         Index("model_one_challenger", "state", unique=True, postgresql_where=text("state = 'CHALLENGER'")),
     )
@@ -23,6 +29,8 @@ class ModelVersion(Base):
     model_version: Mapped[str] = mapped_column(String(128), primary_key=True)
     state: Mapped[str] = mapped_column(String(16), server_default="CANDIDATE")
     schema_hash: Mapped[str] = mapped_column(String(64))
+    threshold_review: Mapped[float | None]
+    threshold_block: Mapped[float | None]
     artifact_uri: Mapped[str] = mapped_column(String(2048))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -72,6 +80,7 @@ class FraudPrediction(Base):
     transaction_id: Mapped[UUID] = mapped_column(ForeignKey("transactions.id"), primary_key=True)
     model_version: Mapped[str] = mapped_column(ForeignKey("model_versions.model_version"))
     calibrated_prob: Mapped[float]
+    top_reasons: Mapped[list[dict[str, object]]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     decision: Mapped[str] = mapped_column(String(8))
     latency_ms: Mapped[float]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -112,3 +121,12 @@ class DriftReport(Base):
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     metrics: Mapped[dict[str, object]] = mapped_column(JSONB)
+
+
+class ScoringOutbox(Base):
+    __tablename__ = "scoring_outbox"
+    __table_args__ = (Index("ix_scoring_pending", "transaction_id", postgresql_where=text("NOT projected")),)
+    transaction_id: Mapped[UUID] = mapped_column(ForeignKey("transactions.id"), primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, object]] = mapped_column(JSONB)
+    projected: Mapped[bool] = mapped_column(server_default=text("false"))

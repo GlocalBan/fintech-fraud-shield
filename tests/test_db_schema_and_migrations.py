@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 from sqlalchemy import inspect, text
@@ -15,10 +15,11 @@ from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateIndex
 
-from backend.app.core.config import Settings
+from backend.app.core.errors import install_error_handlers
+from backend.app.core.idempotency import IdempotencyKeyMiddleware
+from backend.app.core.observability import install_observability
 from backend.app.db.models import Base
 from backend.app.db.session import Database
-from backend.app.main import create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = {
@@ -29,6 +30,7 @@ TABLES = {
     "shadow_predictions",
     "review_cases",
     "drift_reports",
+    "scoring_outbox",
 }
 
 
@@ -42,7 +44,10 @@ def test_model_metadata():
 
 
 def test_core_http_contract():
-    app = create_app(Settings())
+    app = FastAPI()
+    app.add_middleware(IdempotencyKeyMiddleware)
+    install_error_handlers(app)
+    install_observability(app)
 
     class Input(BaseModel):
         amount: float

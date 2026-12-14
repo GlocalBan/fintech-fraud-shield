@@ -31,6 +31,7 @@ def install_observability(app: FastAPI) -> None:
         logger.propagate = False
 
     registry = CollectorRegistry()
+    app.state.shadow_errors = Counter("fraud_shadow_errors", "Failed or dropped shadow scores", registry=registry)
     requests = Counter("fraud_http_requests", "HTTP requests", ("route", "status"), registry=registry)
     latency = Histogram("fraud_http_duration_seconds", "HTTP response time", ("route",), registry=registry)
 
