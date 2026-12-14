@@ -26,6 +26,16 @@ def bundle():
     return meta, test[np.linspace(0, len(test) - 1, 1000, dtype=int)]
 
 
+def test_validation_thresholds(bundle):
+    meta, _ = bundle
+    runs = json.loads((DATA / "benchmark.json").read_text(encoding="utf-8"))["results"]
+    keys = ("threshold_review", "threshold_block")
+    for role in ("champion", "challenger"):
+        run = next(r for r in runs if r["dataset"] == "ieee-cis" and r["arm"] == meta[role + "_arm"])
+        assert meta["thresholds"][role] == {k: run[k] for k in keys}
+    assert {k: meta[k] for k in keys} == meta["thresholds"]["champion"]
+
+
 def test_reject_drift(bundle):
     meta, _ = bundle
     with pytest.raises(ValueError):

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Apply migration `0003_outbox_publish` before starting PR-06.1. Existing outbox rows start unpublished, including rows already projected to Redis. Projection now uses a separate transaction without changing pooled connection isolation.
+- Set `FRAUD_ADMIN_TOKEN` to require `X-Admin-Token` for model promotion and rollback. Unset preserves the previous behavior.
+- Run `python -m ml.src.export_onnx` then `python -m ml.src.pack_serving` to refresh both models' validation thresholds. Seeding preserves existing model rows.
+- Removed a redundant HTTP client dependency. CI now runs Ruff and mypy. Session guards cover Database factories and live tests fail when Docker is unavailable.
+
 - Added the PR-06 ONNX scoring service, selective TreeSHAP, risk rules, review cases and isolated shadow inference. The frozen score DTO stays unchanged. Cases expose top_reasons.
 - Migration 0002_scoring adds model thresholds, explanation storage and a transactional outbox for replay and Redis recovery. Apply migrations before startup. Set FRAUD_DATABASE_URL and FRAUD_REDIS_URL via the process environment.
 - After WAVE_03 export, run `python -m ml.src.pack_serving` before the integration suite and backend image build. The local packed bundle in `ml/artifacts/runtime` contains both explainers. Only use trusted artifacts. Set MODEL_ARTIFACTS_DIR to select a bundle.

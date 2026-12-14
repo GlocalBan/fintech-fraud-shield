@@ -1,15 +1,18 @@
 import json
-from unittest.mock import Mock
+import secrets
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import joblib
 import numpy as np
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from backend.app.core.config import Settings
 from backend.app.main import create_app
 from backend.app.ml.serving import Registry
+from backend.app.services import model_service
 from backend.app.services.model_service import transition
 from backend.app.services.rule_engine import decide
 from shared.feature_spec import ROOT
@@ -23,6 +26,56 @@ BODY = {
     "amount": 120,
     "features": FEATURES,
 }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["promote", "rollback"])
+async def test_admin_token(monkeypatch, event):
+    token = secrets.token_hex(24)
+    monkeypatch.setenv("FRAUD_ADMIN_TOKEN", token)
+    app = create_app()
+    app.state.error = None
+    app.state.db = MagicMock()
+    app.state.registry = Mock()
+    swap = AsyncMock(return_value={})
+    monkeypatch.setattr(model_service, "swap", swap)
+    url = f"/v1/models/candidate/{event}"
+    header = ("X-Admin-Token", token)
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+        assert (await client.post(url)).status_code == 401
+        assert (await client.post(url, headers={"X-Admin-Token": "wrong"})).status_code == 403
+        assert (await client.post(url, headers=[header, header])).status_code == 403
+        app.state.db.transaction.assert_not_called()
+        assert (await client.post(url, headers=[header])).status_code == 200
+        swap.assert_awaited_once()
+        assert swap.await_args.kwargs["rollback"] == (event == "rollback")
+        monkeypatch.delenv("FRAUD_ADMIN_TOKEN")
+        app.state.settings = Settings()
+        assert (await client.post(url)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_seed_role_thresholds():
+    session = MagicMock(execute=AsyncMock(), scalar=AsyncMock(return_value=None))
+    registry = Mock(
+        uris={"champion": "champion.onnx#a", "challenger": "challenger.onnx#b"},
+        meta={
+            "champion_family": "lightgbm",
+            "challenger_family": "xgboost",
+            "threshold_review": 0.1,
+            "threshold_block": 0.8,
+            "thresholds": {
+                "champion": {"threshold_review": 0.1, "threshold_block": 0.8},
+                "challenger": {"threshold_review": 0.2, "threshold_block": 0.9},
+            },
+        },
+    )
+    await model_service.seed(session, registry)
+    rows = [call.args[0] for call in session.add.call_args_list]
+    assert {m.state: (m.threshold_review, m.threshold_block) for m in rows} == {
+        "CHAMPION": (0.1, 0.8),
+        "CHALLENGER": (0.2, 0.9),
+    }
 
 
 def test_registry_and_selective_explanations():

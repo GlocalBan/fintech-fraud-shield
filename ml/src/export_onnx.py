@@ -76,6 +76,7 @@ def main():
         "mlflow_run_ids": {e["dataset"] + "/" + e["arm"]: e["run_id"] for e in runs},
         "test_metrics": {},
         "calibrators": {},
+        "thresholds": {},
     }
     calibrators = {}
     with tempfile.TemporaryDirectory(dir=DATA) as tmp:
@@ -90,10 +91,11 @@ def main():
             meta[role + "_arm"] = arm
             meta["test_metrics"][role] = entry["metrics"]
             meta["calibrators"][role] = cal.name
+            meta["thresholds"][role] = {k: entry[k] for k in ("threshold_review", "threshold_block")}
             calibrators[role] = cal
             convert(model, family, stage / f"{role}.onnx", meta)
             if role == "champion":
-                meta.update(threshold_review=entry["threshold_review"], threshold_block=entry["threshold_block"])
+                meta.update(meta["thresholds"][role])
                 explainer = shap.TreeExplainer(model, data=background, feature_perturbation="interventional")
                 joblib.dump(explainer, stage / "shap_explainer.joblib", compress=3)
         verify_metadata(meta)

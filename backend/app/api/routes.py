@@ -1,3 +1,4 @@
+import secrets
 from datetime import UTC
 from typing import Annotated, Literal
 
@@ -162,6 +163,15 @@ async def models(request: Request):
 
 @router.post("/models/{version}/{event}", include_in_schema=False)
 async def promote(version: Opaque, event: Literal["promote", "rollback"], request: Request):
+    token = request.app.state.settings.admin_token
+    if token is not None:
+        values = request.headers.getlist("X-Admin-Token")
+        if not values:
+            raise HTTPException(401)
+        if len(values) != 1 or not values[0] or not secrets.compare_digest(
+            values[0].encode("utf-8"), token.get_secret_value().encode("utf-8")
+        ):
+            raise HTTPException(403)
     state = ready(request)
     async with state.db.transaction() as session:
         return await model_service.swap(session, state.registry, version, rollback=event == "rollback")

@@ -143,12 +143,7 @@ async def score(state, body, key):
     fingerprint = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()
-    async with state.db.engine.connect() as connection:
-        return await commit_score(connection, state, body, key, fingerprint, started)
-
-
-async def commit_score(connection, state, body, key, fingerprint, started):
-    async with state.db.sessions(bind=connection) as session, session.begin():
+    async with state.db.transaction() as session:
         # Both identity constraints are arbiters. A losing insert waits for the winner to commit.
         # Lock affected histories only for a successful insert. Always card before device.
         locks = [func.pg_advisory_xact_lock(4061, func.hashtext(body.card_uid))]
@@ -180,6 +175,6 @@ async def commit_score(connection, state, body, key, fingerprint, started):
             state.shadow.failed()
     # Only committed events can advance Redis. A retry or the next affected score repairs a missed update.
     await state.store.lookup(**history_args(tx))
-    publisher = await connection.execution_options(isolation_level="AUTOCOMMIT")
-    await publisher.execute(update(ScoringOutbox).where(ScoringOutbox.transaction_id == tx.id).values(projected=True))
+    async with state.db.transaction() as post:
+        await post.execute(update(ScoringOutbox).where(ScoringOutbox.transaction_id == tx.id).values(projected=True))
     return result

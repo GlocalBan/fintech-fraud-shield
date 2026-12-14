@@ -36,6 +36,11 @@ TABLES = {
 
 def test_model_metadata():
     assert set(Base.metadata.tables) == TABLES
+    outbox = Base.metadata.tables["scoring_outbox"]
+    assert not outbox.c.published.nullable and not outbox.c.created_at.nullable
+    assert outbox.c.created_at.type.timezone
+    pending = next(i for i in outbox.indexes if i.name == "ix_scoring_unpublished")
+    assert "(created_at, transaction_id) WHERE NOT published" in str(CreateIndex(pending).compile(dialect=dialect()))
     model = Base.metadata.tables["model_versions"]
     indexes = {index.name: str(CreateIndex(index).compile(dialect=dialect())) for index in model.indexes}
     assert "UNIQUE INDEX model_one_champion" in indexes["model_one_champion"]
@@ -157,3 +162,29 @@ def test_live_migrations_and_constraints(postgres_url):
             await db.dispose()
 
     asyncio.run(constraints())
+
+    async def check_outbox(upgraded):
+        db = Database(postgres_url)
+        try:
+            async with db.transaction() as session:
+                if not upgraded:
+                    await session.execute(
+                        text(
+                            "INSERT INTO scoring_outbox (transaction_id, request_hash, payload, projected) "
+                            "SELECT id, repeat('b',64), '{}', true FROM transactions"
+                        )
+                    )
+                row = (await session.execute(text("SELECT * FROM scoring_outbox"))).mappings().one()
+                assert row["projected"] is True
+                if upgraded:
+                    assert row["published"] is False and row["created_at"].tzinfo is not None
+                else:
+                    assert "published" not in row and "created_at" not in row
+        finally:
+            await db.dispose()
+
+    command.downgrade(config, "0002_scoring")
+    asyncio.run(check_outbox(False))
+    command.upgrade(config, "head")
+    asyncio.run(check_outbox(True))
+    command.check(config)

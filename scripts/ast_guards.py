@@ -16,6 +16,8 @@ GATES = {
     "python scripts/ast_guards.py",
     "python scripts/verify_contracts.py",
     "python scripts/verify_compose.py",
+    "ruff check .",
+    "mypy backend/app ml/src",
 }
 
 
@@ -54,7 +56,16 @@ def inspect_python(source, kind):
     groups = set()
     functions = {node.name: node for node in nodes if isinstance(node, ast.AsyncFunctionDef)}
     assignments = [node for node in nodes if isinstance(node, (ast.Assign, ast.AnnAssign))]
-    factories = {"AsyncSession", "AsyncSessionLocal", "async_session", "async_session_factory", "session_factory", "SessionLocal"}
+    factories = {
+        "AsyncSession", "AsyncSessionLocal", "async_session", "async_session_factory", "session_factory", "SessionLocal",
+        "Database.session", "Database.transaction", "Database.sessions",
+    }
+
+    def is_factory(func):
+        if name(func) in factories or dotted(func) in factories:
+            return True
+        return (isinstance(func, ast.Attribute) and name(func.value).lower() in {"db", "database"}
+                and f"Database.{func.attr}" in factories)
 
     for node in nodes:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and name(node.func) in QUERIES:
@@ -65,7 +76,7 @@ def inspect_python(source, kind):
             for item in node.items:
                 if isinstance(item.context_expr, ast.Call) and item.optional_vars:
                     factory = name(item.context_expr.func)
-                    if factory in factories:
+                    if is_factory(item.context_expr.func):
                         sessions.add(dotted(item.optional_vars))
                     elif factory == "TaskGroup":
                         groups.add(dotted(item.optional_vars))
@@ -79,7 +90,7 @@ def inspect_python(source, kind):
             if isinstance(node.value, ast.Call):
                 if name(node.value.func) == "async_sessionmaker":
                     factories.update(targets)
-                elif name(node.value.func) in factories:
+                elif is_factory(node.value.func):
                     sessions.update(targets)
         if previous == len(sessions) + len(factories):
             break
@@ -95,7 +106,7 @@ def inspect_python(source, kind):
                 bound.update(
                     dotted(item.optional_vars)
                     for item in ast.walk(fn) if isinstance(item, ast.withitem)
-                    and isinstance(item.context_expr, ast.Call) and name(item.context_expr.func) in factories
+                    and isinstance(item.context_expr, ast.Call) and is_factory(item.context_expr.func)
                 )
                 if any(session_capture(stmt, visited | {called}, bound) for stmt in fn.body):
                     return True
@@ -171,7 +182,7 @@ def inspect_workflow(source, required=False):
         if not isinstance(expected, dict) or any(expected.get(event) != {} for event in ("pull_request", "push")):
             yield "CI must run on all pushes and pull requests"
         if not GATES <= commands:
-            yield "CI must run every PR-00 gate"
+            yield "CI must run every required gate"
 
 
 def self_test():
@@ -209,6 +220,15 @@ def self_test():
         "async def read():\n    async with session_factory() as db:\n        await db.execute(q)\n"
         "async def run():\n    await asyncio.gather(read(), read())", "db"
     )))
+    for method in ("session", "transaction", "sessions"):
+        check(f"Database.{method} reuse rejected", list(inspect_python(
+            f"async def run():\n    async with state.db.{method}() as work:\n"
+            "        await asyncio.gather(read(work), write(work))", "db"
+        )))
+        check(f"per-task Database.{method} accepted", not list(inspect_python(
+            f"async def read():\n    async with db.{method}() as work:\n        await work.execute(q)\n"
+            "async def run():\n    await asyncio.gather(read(), read())", "db"
+        )))
     check("visible Unicode accepted", not list(inspect_text("invoice \u00e9")))
     check("Tags, BiDi and zero-width rejected", len(list(inspect_text("\U000e0061\n\u202e\n\u200b"))) == 3)
     check("Windows host path rejected", list(inspect_text("C:" + "/Users" + "/someone")))

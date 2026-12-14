@@ -55,9 +55,7 @@ def _compose_stack(services, *, variables=None):
     name = "-".join(services)
     exit_code, version, error = docker("info", "--format", "{{.ServerVersion}}", check=False)
     if exit_code:
-        if "redis" in services:
-            pytest.fail(f"NOT_VERIFIED (Docker daemon unavailable, exit={exit_code}): {error.strip()}")
-        pytest.skip(f"NOT_VERIFIED (Docker daemon unavailable, exit={exit_code}): {error.strip()}")
+        pytest.fail(f"NOT_VERIFIED (Docker daemon unavailable, exit={exit_code}): {error.strip()}")
     project = f"fraud-{name}-{uuid4().hex[:12]}"
     env = {
         **os.environ,

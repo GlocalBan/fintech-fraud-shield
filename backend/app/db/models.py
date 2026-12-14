@@ -125,8 +125,13 @@ class DriftReport(Base):
 
 class ScoringOutbox(Base):
     __tablename__ = "scoring_outbox"
-    __table_args__ = (Index("ix_scoring_pending", "transaction_id", postgresql_where=text("NOT projected")),)
+    __table_args__ = (
+        Index("ix_scoring_pending", "transaction_id", postgresql_where=text("NOT projected")),
+        Index("ix_scoring_unpublished", "created_at", "transaction_id", postgresql_where=text("NOT published")),
+    )
     transaction_id: Mapped[UUID] = mapped_column(ForeignKey("transactions.id"), primary_key=True)
     request_hash: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict[str, object]] = mapped_column(JSONB)
     projected: Mapped[bool] = mapped_column(server_default=text("false"))
+    published: Mapped[bool] = mapped_column(server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

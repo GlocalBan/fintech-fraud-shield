@@ -31,14 +31,15 @@ async def seed(session, registry):
     if not await session.scalar(select(ModelVersion.model_version).limit(1)):
         for role in ROLES:
             uri = registry.uris[role]
+            thresholds = registry.meta["thresholds"][role]
             session.add(
                 ModelVersion(
                     model_version=registry.meta[role + "_family"] + "-" + uri.split("#")[1][:16],
                     artifact_uri=uri,
                     state=role.upper(),
                     schema_hash=SCHEMA_HASH,
-                    threshold_review=registry.meta["threshold_review"],
-                    threshold_block=registry.meta["threshold_block"],
+                    threshold_review=thresholds["threshold_review"],
+                    threshold_block=thresholds["threshold_block"],
                 )
             )
     # Policy v1 enables no hard rules. Templates are inert until explicitly configured.

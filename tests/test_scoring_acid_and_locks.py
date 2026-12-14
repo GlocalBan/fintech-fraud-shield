@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 from redis.exceptions import RedisError
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.engine import URL
 
 from backend.app.core.config import Settings
@@ -171,7 +171,20 @@ async def race(factory):
 async def test_idempotency(live):
     client, state = live
     await set_rule(client, "FORCE_REVIEW", "REVIEW", 100)
-    replies = await race(lambda: post(client, "same"))
+    isolation_changes = []
+
+    @event.listens_for(state.db.engine.sync_engine, "set_connection_execution_options")
+    def track_isolation(connection, options):
+        if "isolation_level" in options:
+            isolation_changes.append(options["isolation_level"])
+
+    try:
+        replies = await race(lambda: post(client, "same"))
+    finally:
+        event.remove(state.db.engine.sync_engine, "set_connection_execution_options", track_isolation)
+    assert isolation_changes == []
+    async with state.db.session() as session:
+        assert (await session.execute(text("SELECT projected, published FROM scoring_outbox"))).one() == (True, False)
     for response in replies:
         assert check(response, "post", "/v1/scoring", 200)["decision"] == "REVIEW"
     assert len({r.content for r in replies}) == 1
