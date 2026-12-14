@@ -1,0 +1,113 @@
+{
+  "version": "1.0",
+  "currency": "USD",
+  "actions": [
+    "APPROVE",
+    "REVIEW",
+    "BLOCK"
+  ],
+  "loss": {
+    "FN": {
+      "field": "amount"
+    },
+    "FP_review": 5,
+    "FP_block": 25,
+    "matrix": {
+      "APPROVE": {
+        "legitimate": 0,
+        "fraud": {
+          "ref": "FN"
+        }
+      },
+      "REVIEW": {
+        "legitimate": {
+          "ref": "FP_review"
+        },
+        "fraud": 0
+      },
+      "BLOCK": {
+        "legitimate": {
+          "ref": "FP_block"
+        },
+        "fraud": 0
+      }
+    },
+    "description": "Assume review and block prevent fraud for the policy loss estimate. Minimize expected loss under calibrated fraud probability. Break ties in actions order."
+  },
+  "hard_rules": {
+    "evaluation": "Evaluate enabled rules in ascending priority then ascending ASCII rule_id. First match overrides model action. Missing fields make comparisons false. No coercion or expression evaluation.",
+    "rule_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule_id",
+        "priority",
+        "enabled",
+        "all",
+        "action"
+      ],
+      "properties": {
+        "rule_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "action": {
+          "enum": [
+            "APPROVE",
+            "REVIEW",
+            "BLOCK"
+          ]
+        },
+        "all": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": [
+              "field",
+              "op",
+              "value"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "field": {
+                "enum": [
+                  "amount",
+                  "card_tx_count_1h",
+                  "card_tx_count_24h",
+                  "card_amount_sum_1h",
+                  "card_amount_sum_24h",
+                  "device_tx_count_1h",
+                  "device_tx_count_24h",
+                  "device_distinct_cards_24h"
+                ]
+              },
+              "op": {
+                "enum": [
+                  "lt",
+                  "lte",
+                  "eq",
+                  "gte",
+                  "gt"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "rules": []
+  }
+}

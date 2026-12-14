@@ -1,0 +1,72 @@
+"""Render both Compose models without starting containers or reading project env files."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+COMMAND_TIMEOUT_SEC = 180
+MIB = 1024 ** 2
+PROFILES = ["--profile", "core", "--profile", "mlops", "--profile", "full"]
+BASE = ["-f", "infra/docker-compose.yml", *PROFILES]
+RELEASE = ["-f", "infra/docker-compose.release.yml"]
+LIMITS = {"postgres": 512, "redis": 512, "backend": 1024, "frontend": 1024,
+          "mlflow": 768, "redpanda": 1024, "prometheus": 384, "grafana": 384}
+BY_PROFILE = {"core": 3072, "mlops": 768, "full": 1792}
+
+
+def compose(args, output):
+    env = {**os.environ, "COMPOSE_DISABLE_ENV_FILE": "1", "FRAUD_POSTGRES_PASSWORD": ""}
+    process = subprocess.Popen(
+        ["docker", "compose", *args, "config", *output],
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=COMMAND_TIMEOUT_SEC)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    print(f"docker compose {' '.join(args)} config {' '.join(output)} exit={process.returncode}")
+    if stderr:
+        print(stderr, end="", file=sys.stderr)
+    if process.returncode:
+        raise SystemExit(process.returncode)
+    return stdout
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def main():
+    compose(BASE, ["--quiet"])
+    compose(RELEASE, ["--quiet"])
+    dev = json.loads(compose(BASE, ["--format", "json"]))["services"]
+    release = json.loads(compose(RELEASE, ["--format", "json"]))["services"]
+    require(dev.keys() == release.keys() == LIMITS.keys(), "Missing or unexpected Compose service")
+    require({name: int(service["mem_limit"]) for name, service in dev.items()}
+            == {name: limit * MIB for name, limit in LIMITS.items()}, "Incorrect development memory limits")
+    totals = {profile: sum(LIMITS[name] for name, s in dev.items() if profile in s["profiles"]) for profile in BY_PROFILE}
+    require(totals == BY_PROFILE and all(len(s["profiles"]) == 1 for s in dev.values()), "Incorrect Compose profile limits")
+    command = dev["redpanda"]["command"]
+    require(command[command.index("--memory") + 1] == "512M" and command[command.index("--smp") + 1] == "1",
+            "Incorrect Redpanda resource flags")
+
+    for name, service in release.items():
+        require(int(service["mem_limit"]) == LIMITS[name] * MIB, f"{name}: incorrect release memory limit")
+        require(not service.get("volumes"), f"{name}: release service mount was not reset")
+        require(service["read_only"] and service["user"].split(":")[0].isdigit()
+                and int(service["user"].split(":")[0]) > 0 and service["tmpfs"]
+                and "ALL" in service["cap_drop"] and "no-new-privileges:true" in service["security_opt"],
+                f"{name}: missing release hardening")
+        if name != "frontend":
+            require(not service.get("ports"), f"{name}: unexpected host port in release")
+    print("Compose profile memory (MiB): core=3072, mlops=768, full=1792, total=5632")
+    print("Release model has zero bind mounts and zero DB host ports.")
+
+
+if __name__ == "__main__":
+    main()

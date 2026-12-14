@@ -1,0 +1,48 @@
+{
+  "version": "1.0",
+  "initial": "CANDIDATE",
+  "states": [
+    "CANDIDATE",
+    "CHALLENGER",
+    "CHAMPION",
+    "RETIRED"
+  ],
+  "terminal": [
+    "RETIRED"
+  ],
+  "transitions": [
+    {
+      "from": "CANDIDATE",
+      "event": "assign_shadow",
+      "to": "CHALLENGER"
+    },
+    {
+      "from": "CHALLENGER",
+      "event": "promote",
+      "to": "CHAMPION"
+    },
+    {
+      "from": "CHAMPION",
+      "event": "retire",
+      "to": "RETIRED"
+    },
+    {
+      "from": "CHALLENGER",
+      "event": "retire",
+      "to": "RETIRED"
+    },
+    {
+      "from": "CANDIDATE",
+      "event": "retire",
+      "to": "RETIRED"
+    }
+  ],
+  "constraints": {
+    "max_champions": 1,
+    "max_challengers": 1,
+    "requires_matching_schema_hash": [
+      "CHAMPION",
+      "CHALLENGER"
+    ]
+  }
+}

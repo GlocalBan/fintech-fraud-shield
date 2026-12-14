@@ -1,0 +1,100 @@
+# Standalone release configuration for immutable images and ephemeral state.
+x-release: &release
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+services:
+  postgres:
+    <<: *release
+    extends:
+      file: docker-compose.yml
+      service: postgres
+    profiles: !reset []
+    user: '70:70'
+    volumes: !reset []
+    ports: !reset []
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /var/lib/postgresql/data:uid=70,gid=70,mode=0700,size=96m
+      - /var/run/postgresql:uid=70,gid=70,mode=0755,size=1m
+  redis:
+    <<: *release
+    extends:
+      file: docker-compose.yml
+      service: redis
+    profiles: !reset []
+    user: '999:999'
+    volumes: !reset []
+    ports: !reset []
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /data:uid=999,gid=999,mode=0700,size=64m
+  backend:
+    <<: *release
+    extends:
+      file: docker-compose.yml
+      service: backend
+    profiles: !reset []
+    user: '10001:10001'
+    volumes: !reset []
+    ports: !reset []
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+  frontend:
+    <<: *release
+    extends:
+      file: docker-compose.yml
+      service: frontend
+    profiles: !reset []
+    user: '10001:10001'
+    volumes: !reset []
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+  mlflow:
+    <<: *release
+    extends:
+      file: docker-compose.yml
+      service: mlflow
+    profiles: !reset []
+    user: '10001:10001'
+    volumes: !reset []
+    ports: !reset []
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /mlflow:uid=10001,gid=10001,mode=0700,size=64m
+  redpanda:
+    <<: *release
+    extends:
+      file: docker-compose.yml
+      service: redpanda
+    profiles: !reset []
+    user: '101:101'
+    volumes: !reset []
+    ports: !reset []
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /var/lib/redpanda/data:uid=101,gid=101,mode=0700,size=128m
+  prometheus:
+    <<: *release
+    extends:
+      file: docker-compose.yml
+      service: prometheus
+    profiles: !reset []
+    user: '65534:65534'
+    volumes: !reset []
+    ports: !reset []
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /prometheus:uid=65534,gid=65534,mode=0700,size=64m
+  grafana:
+    <<: *release
+    extends:
+      file: docker-compose.yml
+      service: grafana
+    profiles: !reset []
+    user: '472:472'
+    volumes: !reset []
+    ports: !reset []
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /var/lib/grafana:uid=472,gid=472,mode=0700,size=64m

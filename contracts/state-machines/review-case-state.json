@@ -1,0 +1,35 @@
+{
+  "version": "1.0",
+  "initial": "OPEN",
+  "states": [
+    "OPEN",
+    "IN_REVIEW",
+    "RESOLVED"
+  ],
+  "terminal": [
+    "RESOLVED"
+  ],
+  "transitions": [
+    {
+      "from": "OPEN",
+      "event": "claim",
+      "to": "IN_REVIEW"
+    },
+    {
+      "from": "IN_REVIEW",
+      "event": "release",
+      "to": "OPEN"
+    },
+    {
+      "from": "IN_REVIEW",
+      "event": "resolve",
+      "to": "RESOLVED"
+    }
+  ],
+  "concurrency": {
+    "expected_version_required": true,
+    "initial_version": 1,
+    "increment_on_transition": 1,
+    "stale_status": 409
+  }
+}

@@ -1,0 +1,230 @@
+openapi: 3.1.0
+info:
+  title: Fintech Fraud Shield
+  version: '1.0'
+paths:
+  /v1/scoring:
+    post:
+      operationId: scoreTransaction
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { $ref: '#/components/schemas/OpaqueId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScoreRequest' }
+      responses:
+        '200':
+          description: New score or exact replay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Score' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidPayload' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/cases:
+    get:
+      operationId: listReviewCases
+      parameters:
+        - name: page
+          in: query
+          description: Base-10 positive integer. Invalid values return 400.
+          schema: { type: integer, minimum: 1, maximum: 100000, default: 1 }
+        - name: limit
+          in: query
+          description: Base-10 positive integer. Invalid values return 400.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Page of review cases
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CasePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidPayload' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/cases/{case_id}:
+    parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/OpaqueId' }
+    patch:
+      operationId: transitionReviewCase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CaseTransition' }
+      responses:
+        '200':
+          description: Updated review case
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewCase' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidPayload' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/rules:
+    get:
+      operationId: listRules
+      responses:
+        '200':
+          description: List of rules
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rules' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidPayload' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/rules/{rule_id}:
+    parameters:
+      - name: rule_id
+        in: path
+        required: true
+        schema: { $ref: 'decision-policy.json#/hard_rules/rule_schema/properties/rule_id' }
+    put:
+      operationId: putRule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Rule' }
+      responses:
+        '200':
+          description: Stored rule whose body rule_id matches the path
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rule' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidPayload' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  responses:
+    BadRequest:
+      description: Malformed JSON, missing or invalid header, or invalid pagination
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/BadRequest' }
+    Conflict:
+      description: Stale version, invalid transition, or conflicting transaction identity
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Conflict' }
+    InvalidPayload:
+      description: JSON payload has invalid or missing fields
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/InvalidPayload' }
+    Unavailable:
+      description: Dependency unavailable or model feature schema hash mismatch
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Unavailable' }
+  schemas:
+    OpaqueId:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{1,128}$'
+    ScoreRequest:
+      type: object
+      additionalProperties: false
+      required: [external_tx_id, amount, tx_timestamp, card_uid, features]
+      properties:
+        external_tx_id: { $ref: '#/components/schemas/OpaqueId' }
+        amount:
+          description: USD amount, equal to features.TransactionAmt
+          $ref: 'feature-contract.json#/$defs/core/properties/TransactionAmt'
+          multipleOf: 0.01
+        tx_timestamp: { type: string, format: date-time }
+        card_uid: { $ref: '#/components/schemas/OpaqueId' }
+        device_id:
+          anyOf:
+            - { $ref: '#/components/schemas/OpaqueId' }
+            - { type: 'null' }
+        features: { $ref: 'feature-contract.json#/$defs/core' }
+    Score:
+      type: object
+      additionalProperties: false
+      required: [transaction_id, calibrated_prob, decision, latency_ms, model_version, schema_hash]
+      properties:
+        transaction_id: { $ref: '#/components/schemas/OpaqueId' }
+        calibrated_prob: { type: number, minimum: 0, maximum: 1 }
+        decision: { $ref: 'decision-policy.json#/hard_rules/rule_schema/properties/action' }
+        latency_ms: { type: number, exclusiveMinimum: 0 }
+        model_version: { $ref: '#/components/schemas/OpaqueId' }
+        schema_hash: { type: string, pattern: '^[a-f0-9]{64}$' }
+    CaseTransition:
+      type: object
+      additionalProperties: false
+      required: [event, expected_version]
+      properties:
+        event: { enum: [claim, release, resolve] }
+        expected_version: { type: integer, minimum: 1 }
+    ReviewCase:
+      type: object
+      required: [case_id, transaction_id, state, version]
+      properties:
+        case_id: { $ref: '#/components/schemas/OpaqueId' }
+        transaction_id: { $ref: '#/components/schemas/OpaqueId' }
+        state: { enum: [OPEN, IN_REVIEW, RESOLVED] }
+        version: { type: integer, minimum: 1 }
+    CasePage:
+      type: object
+      required: [items, page, limit]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/ReviewCase' }
+        page: { type: integer, minimum: 1 }
+        limit: { type: integer, minimum: 1, maximum: 100 }
+    Rule: { $ref: 'decision-policy.json#/hard_rules/rule_schema' }
+    Rules:
+      type: array
+      items: { $ref: '#/components/schemas/Rule' }
+    Problem:
+      type: object
+      required: [status, code, message]
+      properties:
+        status: { type: integer }
+        code: { type: string }
+        message: { type: string }
+    BadRequest:
+      allOf:
+        - { $ref: '#/components/schemas/Problem' }
+        - properties:
+            status: { const: 400 }
+    Conflict:
+      allOf:
+        - { $ref: '#/components/schemas/Problem' }
+        - properties:
+            status: { const: 409 }
+    InvalidPayload:
+      allOf:
+        - { $ref: '#/components/schemas/Problem' }
+        - required: [field_errors]
+          properties:
+            status: { const: 422 }
+            field_errors:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [field, message]
+                properties:
+                  field: { type: string }
+                  message: { type: string }
+    Unavailable:
+      allOf:
+        - { $ref: '#/components/schemas/Problem' }
+        - properties:
+            status: { const: 503 }
+            code: { enum: [SCHEMA_HASH_MISMATCH, DEPENDENCY_UNAVAILABLE] }

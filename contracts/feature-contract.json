@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fraud feature vector",
+  "description": "The schema_hash is lowercase SHA-256 of UTF-8 JSON with schema_hash omitted, all object keys sorted recursively, ASCII escapes enabled, no whitespace between tokens and array order preserved.",
+  "version": "1.0",
+  "type": "object",
+  "required": [
+    "TransactionAmt",
+    "ProductCD",
+    "card1",
+    "addr1",
+    "P_emaildomain",
+    "card_tx_count_1h",
+    "card_tx_count_24h",
+    "card_amount_sum_1h",
+    "card_amount_sum_24h",
+    "device_tx_count_1h",
+    "device_tx_count_24h",
+    "device_distinct_cards_24h"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "TransactionAmt": {
+      "$ref": "#/$defs/core/properties/TransactionAmt"
+    },
+    "ProductCD": {
+      "$ref": "#/$defs/core/properties/ProductCD"
+    },
+    "card1": {
+      "$ref": "#/$defs/core/properties/card1"
+    },
+    "addr1": {
+      "$ref": "#/$defs/core/properties/addr1"
+    },
+    "P_emaildomain": {
+      "$ref": "#/$defs/core/properties/P_emaildomain"
+    },
+    "card_tx_count_1h": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "card_tx_count_24h": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "card_amount_sum_1h": {
+      "type": "number",
+      "minimum": 0
+    },
+    "card_amount_sum_24h": {
+      "type": "number",
+      "minimum": 0
+    },
+    "device_tx_count_1h": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "device_tx_count_24h": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "device_distinct_cards_24h": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "x-model-feature-order": [
+    "TransactionAmt",
+    "ProductCD",
+    "card1",
+    "addr1",
+    "P_emaildomain",
+    "card_tx_count_1h",
+    "card_tx_count_24h",
+    "card_amount_sum_1h",
+    "card_amount_sum_24h",
+    "device_tx_count_1h",
+    "device_tx_count_24h",
+    "device_distinct_cards_24h"
+  ],
+  "x-velocity": {
+    "window": "[t-W, t)",
+    "time_basis": "UTC event time",
+    "empty_value": 0,
+    "missing_entity_value": 0,
+    "include": "Distinct previously accepted transactions. All events at t are excluded.",
+    "amount_unit": "USD, accumulated as integer cents before conversion",
+    "features": [
+      {
+        "name": "card_tx_count_1h",
+        "entity_key": "card_uid",
+        "window_seconds": 3600,
+        "aggregate": "count"
+      },
+      {
+        "name": "card_tx_count_24h",
+        "entity_key": "card_uid",
+        "window_seconds": 86400,
+        "aggregate": "count"
+      },
+      {
+        "name": "card_amount_sum_1h",
+        "entity_key": "card_uid",
+        "window_seconds": 3600,
+        "aggregate": "sum_amount"
+      },
+      {
+        "name": "card_amount_sum_24h",
+        "entity_key": "card_uid",
+        "window_seconds": 86400,
+        "aggregate": "sum_amount"
+      },
+      {
+        "name": "device_tx_count_1h",
+        "entity_key": "device_id",
+        "window_seconds": 3600,
+        "aggregate": "count"
+      },
+      {
+        "name": "device_tx_count_24h",
+        "entity_key": "device_id",
+        "window_seconds": 86400,
+        "aggregate": "count"
+      },
+      {
+        "name": "device_distinct_cards_24h",
+        "entity_key": "device_id",
+        "window_seconds": 86400,
+        "aggregate": "distinct_card_uid"
+      }
+    ]
+  },
+  "$defs": {
+    "core": {
+      "type": "object",
+      "required": [
+        "TransactionAmt",
+        "ProductCD",
+        "card1"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "TransactionAmt": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "ProductCD": {
+          "enum": [
+            "C",
+            "H",
+            "R",
+            "S",
+            "W"
+          ]
+        },
+        "card1": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "addr1": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "P_emaildomain": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 253
+        }
+      }
+    }
+  },
+  "schema_hash": "fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07"
+}
