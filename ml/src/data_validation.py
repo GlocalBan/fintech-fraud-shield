@@ -1,38 +1,13 @@
 """Validate a full ordered model vector against the frozen feature contract."""
 
-import hashlib
-import json
 import math
 from numbers import Real
-from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pandera.pandas as pa
-import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def _load_contract(schema_hash: str) -> dict[str, Any]:
-    path = ROOT / "contracts/feature-contract.json"
-    contract = json.loads(path.read_text(encoding="utf-8"))
-    declared = contract.pop("schema_hash")
-    canonical = json.dumps(contract, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
-    computed = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-    config = yaml.safe_load((ROOT / "ml/configs/features.yaml").read_text(encoding="utf-8"))
-    if not schema_hash == computed == declared == config["schema_hash"]:
-        raise ValueError("Feature schema_hash mismatch")
-    velocity = contract["x-velocity"]
-    windows = {window["seconds"] for window in config["windows"].values() if window["scope"] == "model"}
-    if (
-        config["window_bounds"] != velocity["window"]
-        or config["time_basis"] != velocity["time_basis"]
-        or windows != {feature["window_seconds"] for feature in velocity["features"]}
-        or any(config["cold_start"][key] != velocity[key] for key in ("empty_value", "missing_entity_value"))
-    ):
-        raise ValueError("Feature config differs from the velocity contract")
-    return contract
+from shared.feature_spec import load_feature_spec
 
 
 def _valid_value(value: object, spec: dict[str, Any]) -> bool:
@@ -62,7 +37,7 @@ def _column(spec: dict[str, Any]) -> pa.Column:
 
 
 def validate_features(frame: pd.DataFrame, *, schema_hash: str) -> pd.DataFrame:
-    contract = _load_contract(schema_hash)
+    contract = load_feature_spec(schema_hash).contract
     columns = {}
     for name in contract["x-model-feature-order"]:
         spec = contract["properties"][name]

@@ -11,6 +11,8 @@ serving = [
     "fastapi>=0.115,<1",
     "prometheus-client>=0.21,<1",
     "pydantic-settings>=2.8,<3",
+    "PyYAML>=6.0.2,<7",
+    "redis>=6.2,<8",
     "sqlalchemy[asyncio]>=2.0.40,<2.1",
     "uvicorn>=0.34,<1",
 ]

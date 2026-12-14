@@ -1,8 +1,5 @@
 import asyncio
-import json
-import os
 import secrets
-import subprocess
 from pathlib import Path
 from uuid import uuid4
 
@@ -23,7 +20,6 @@ from backend.app.db.models import Base
 from backend.app.db.session import Database
 from backend.app.main import create_app
 
-COMMAND_TIMEOUT_SEC = 180
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = {
     "model_versions",
@@ -81,94 +77,29 @@ def test_core_http_contract():
         assert "fraud_http_requests_total" in client.get("/metrics").text
 
 
-def docker(*args, env=None, document=None, check=True):
-    process = subprocess.Popen(
-        ["docker", *args],
-        cwd=ROOT,
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-    )
-    try:
-        stdout, stderr = process.communicate(document, timeout=COMMAND_TIMEOUT_SEC)
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.communicate()
-    if check and process.returncode:
-        pytest.fail(f"docker {' '.join(args)} exit={process.returncode}: {stderr}")
-    return process.returncode, stdout, stderr
-
-
 @pytest.fixture
-def postgres_url():
-    exit_code, version, error = docker("info", "--format", "{{.ServerVersion}}", check=False)
-    if exit_code:
-        pytest.skip(f"NOT_VERIFIED (Docker daemon unavailable, exit={exit_code}): {error.strip()}")
-    project = f"fraud-wave01-{uuid4().hex[:12]}"
+def postgres_url(compose_service):
     password = secrets.token_urlsafe(24)
-    env = {
-        **os.environ,
-        "COMPOSE_PROJECT_NAME": project,
-        "COMPOSE_DISABLE_ENV_FILE": "1",
-        "WAVE01_TEST_DB_PASSWORD": password,
+    service = {
+        "image": "postgres:17-alpine",
+        "mem_limit": "512m",
+        "environment": {
+            "POSTGRES_USER": "fraud",
+            "POSTGRES_DB": "fraud",
+            "POSTGRES_PASSWORD": "${WAVE01_TEST_DB_PASSWORD:?}",
+        },
+        "volumes": ["data:/var/lib/postgresql/data"],
+        "healthcheck": {
+            "test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fraud", "-d", "fraud"],
+            "interval": "1s",
+            "timeout": "3s",
+            "retries": 45,
+        },
     }
-    document = json.dumps(
-        {
-            "services": {
-                "postgres": {
-                    "image": "postgres:17-alpine",
-                    "mem_limit": "512m",
-                    "ports": [{"target": 5432, "host_ip": "127.0.0.1"}],
-                    "environment": {
-                        "POSTGRES_USER": "fraud",
-                        "POSTGRES_DB": "fraud",
-                        "POSTGRES_PASSWORD": "${WAVE01_TEST_DB_PASSWORD:?}",
-                    },
-                    "volumes": ["data:/var/lib/postgresql/data"],
-                    "healthcheck": {
-                        "test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fraud", "-d", "fraud"],
-                        "interval": "1s",
-                        "timeout": "3s",
-                        "retries": 45,
-                    },
-                }
-            },
-            "volumes": {"data": {}},
-        }
-    )
-
-    def compose(*args, check=True):
-        return docker("compose", "-f", "-", *args, env=env, document=document, check=check)
-
-    try:
-        result, _, _ = compose("up", "-d", "--wait", "--wait-timeout", "90")
-        print(f"Docker {version.strip()}, isolated PostgreSQL up exit={result}")
-        _, address, _ = compose("port", "postgres", "5432")
-        assert address.startswith("127.0.0.1:")
+    with compose_service("postgres", 5432, service, variables={"WAVE01_TEST_DB_PASSWORD": password}) as port:
         yield URL.create(
-            "postgresql+asyncpg",
-            username="fraud",
-            password=password,
-            host="127.0.0.1",
-            port=int(address.strip().rsplit(":", 1)[1]),
-            database="fraud",
+            "postgresql+asyncpg", username="fraud", password=password, host="127.0.0.1", port=port, database="fraud"
         )
-    finally:
-        down, _, error = compose("down", "--volumes", "--remove-orphans", check=False)
-        label = f"label=com.docker.compose.project={project}"
-        leftovers = {
-            kind: docker(*args, "--filter", label, "--quiet")[1].split()
-            for kind, args in (
-                ("containers", ("ps", "--all")),
-                ("volumes", ("volume", "ls")),
-                ("networks", ("network", "ls")),
-            )
-        }
-        print(f"Compose down exit={down}, leftovers={ {kind: len(ids) for kind, ids in leftovers.items()} }")
-        assert down == 0 and not any(leftovers.values()), error
 
 
 @pytest.mark.postgres

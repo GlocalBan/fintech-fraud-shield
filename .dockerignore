@@ -5,3 +5,7 @@
 !backend/**
 backend/**/__pycache__/
 backend/**/*.pyc
+!shared
+!shared/*.py
+!contracts/feature-contract.json
+!ml/configs/features.yaml
