@@ -7,9 +7,7 @@ from pathlib import Path
 import joblib  # type: ignore[import-untyped]
 import numpy as np
 import onnx
-import onnxmltools  # type: ignore[import-untyped]
 import shap  # type: ignore[import-untyped]
-from onnxmltools.convert.common.data_types import FloatTensorType  # type: ignore[import-untyped]
 
 from ml.src.train_benchmark import DATA, ML, feature_order
 from shared.feature_spec import SCHEMA_HASH, load_feature_spec
@@ -32,6 +30,10 @@ def explain_top3(explainer, row, meta, decision):
 
 
 def convert(model, family, path, meta):
+    # Metadata checks and attribution do not need the converter's sklearn operator registry.
+    import onnxmltools  # type: ignore[import-untyped]
+    from onnxmltools.convert.common.data_types import FloatTensorType  # type: ignore[import-untyped]
+
     inputs = [("features", FloatTensorType([None, len(meta["feature_order"])]))]
     if family == "LightGBM":
         graph = onnxmltools.convert_lightgbm(model, initial_types=inputs, zipmap=False, target_opset=15)

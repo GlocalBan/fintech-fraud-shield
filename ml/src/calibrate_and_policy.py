@@ -53,7 +53,7 @@ def calibrate(p, y, *, split):
     p = np.asarray(p, dtype=np.float64)
     candidates = [
         Calibration("isotonic", IsotonicRegression(out_of_bounds="clip").fit(p, y)),
-        Calibration("sigmoid", LogisticRegression(C=1e6, max_iter=500).fit(p[:, None], y)),
+        Calibration("sigmoid", LogisticRegression(alpha=1e-6, max_iter=500).fit(p[:, None], y)),
     ]
     scores = {c.name: reliability(y, c.predict(p)) for c in candidates}
     return min(candidates, key=lambda c: scores[c.name]), scores

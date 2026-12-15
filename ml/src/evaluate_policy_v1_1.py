@@ -125,7 +125,7 @@ def candidates(raw, y):
 
     return {
         "raw": Calibration("raw", None),
-        "sigmoid": Calibration("sigmoid", LogisticRegression(C=1e6, max_iter=500).fit(raw[:, None], y)),
+        "sigmoid": Calibration("sigmoid", LogisticRegression(alpha=1e-6, max_iter=500).fit(raw[:, None], y)),
         "isotonic": Calibration("isotonic", IsotonicRegression(out_of_bounds="clip").fit(raw, y)),
     }
 

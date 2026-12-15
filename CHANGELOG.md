@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### PR-10 · WAVE_08 · v1.2.1
+
+- Reorganize the [README](README.md) around financial outcomes, the seven ML stages, validation-locked model selection, deployment and known limits. The metrics refer to v1.2.0.
+- Set `alpha=1e-6` in the three sigmoid calibrators to preserve the previous regularization under scikit-learn 1.10. Load ONNX converters only during export so metadata checks avoid the legacy experimental imputer import in skl2onnx.
+- Restrict pytest filters to the NumPy deprecation in Evidently and the HTTPX warning in Starlette TestClient. All 129 tests passed with zero warnings. Contracts, serving code, artifacts and dependency lock remain unchanged.
+
 ### PR-09.1 · WAVE_07.5 · v1.2.0
 
 - Deploy the Validation-ranked DualONNX 60/40 blend. IEEE-CIS simulated loss fell by USD 1,347.210 versus rc1. High-amount bias remains 0.795506. The GPU TabResNet and amount-conditioned maps remain research artifacts. ULB has no promotion.

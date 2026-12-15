@@ -95,7 +95,7 @@ def calibrations(raw, y, amount, *, split):
     result = {}
     for name, weights in (("unweighted", None), ("log1p", np.log1p(amount)), ("sqrt", np.sqrt(amount))):
         iso = IsotonicRegression(out_of_bounds="clip").fit(raw, y, sample_weight=weights)
-        sig = LogisticRegression(C=1e6, max_iter=500).fit(raw[:, None], y, sample_weight=weights)
+        sig = LogisticRegression(alpha=1e-6, max_iter=500).fit(raw[:, None], y, sample_weight=weights)
         result["isotonic/" + name] = Calibration("isotonic", iso)
         result["sigmoid/" + name] = Calibration("sigmoid", sig)
     return result
