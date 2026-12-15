@@ -1,5 +1,6 @@
 """Inference state for the pinned SHAP 0.54.1 extension and WAVE_03 isotonic calibrator."""
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -57,3 +58,68 @@ class TreeShap:
             False,
         )
         return phi[:, :-1, 0]
+
+
+@dataclass(frozen=True)
+class AmountMap:
+    beta: tuple[float, float, float, float]
+
+    def __post_init__(self):
+        _, b, _, d = self.beta
+        if not all(map(math.isfinite, self.beta)) or min(b, b + d * math.log1p(1_000_000)) <= 0:
+            raise ValueError("Non-monotone amount calibration")
+
+    def scalar(self, logit, amount):
+        a, b, c, d = self.beta
+        h = math.log1p(amount)
+        z = a + c * h + (b + d * h) * logit
+        q = math.exp(-abs(z))
+        return 1 / (1 + q) if z >= 0 else q / (1 + q)
+
+    def predict(self, logit, amount):
+        a, b, c, d = self.beta
+        h = np.log1p(np.asarray(amount, dtype=float))
+        return np.exp(-np.logaddexp(0.0, -(a + c * h + (b + d * h) * logit)))
+
+
+def load_map(params):
+    if params["name"] == "amount":
+        return AmountMap(tuple(params["beta"]))
+    if params["name"] == "sigmoid":
+        return ProbabilityMap(params["slope"], params["intercept"])
+    if params["name"] == "isotonic":
+        return Isotonic(np.asarray(params["x"]), np.asarray(params["y"]), params["gain"])
+    raise ValueError("Unsupported calibrator")
+
+
+def log_odds(p):
+    bounded = np.clip(p, 1e-6, 1 - 1e-6)
+    return np.log(bounded) - np.log1p(-bounded)
+
+
+def calibrated(cal, raw, amount, neural=False):
+    if isinstance(cal, AmountMap):
+        z = raw if neural else log_odds(raw)
+        if len(z) == 1:
+            return np.array([cal.scalar(float(z[0]), float(amount[0]))])
+        return cal.predict(z, amount)
+    return cal.predict(np.exp(-np.logaddexp(0.0, -raw)) if neural else raw)
+
+
+class NeuralPath:
+    """Average two exact, opposite-order paths from the background to the row in one ONNX call."""
+
+    def __init__(self, session, baseline):
+        self.session = session
+        self.baseline = np.asarray(baseline, dtype=np.float32)
+        i = np.arange(len(baseline))
+        self.mask = np.concatenate((i < i[:, None], i >= i[:, None]))
+        self.mask = np.vstack((self.mask, np.zeros_like(i, dtype=bool)))
+
+    def shap_values(self, row):
+        batch = np.where(self.mask, row, self.baseline)
+        scores = self.session.run(None, {"features": batch})[0].ravel()
+        n = row.shape[1]
+        # First path adds features left-to-right, second removes them in the same order.
+        diff = np.diff(scores.astype(float))
+        return ((diff[:n] - diff[n:]) / 2)[None, :]

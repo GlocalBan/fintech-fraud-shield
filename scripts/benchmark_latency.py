@@ -18,6 +18,17 @@ def levels(value):
     return numbers
 
 
+POOL_CAP = 40
+
+
+def disk_ok(errors, degraded, peak):
+    return not any(errors) and not any(degraded) and 0 < peak < POOL_CAP
+
+
+def full_projection(counts, n):
+    return counts == f"{n}|{n}|{n}"
+
+
 async def disk_client(args):
     import os
     from concurrent.futures import ThreadPoolExecutor
@@ -60,7 +71,9 @@ async def disk_client(args):
                 response = conn.getresponse()
                 result = json.loads(response.read())
                 ok = response.status == 200 and bool(result.get("transaction_id"))
-                degraded = response.getheader("X-Fraud-Degraded-Mode") == "true"
+                header = response.getheader("X-Fraud-Degraded-Mode")
+                ok = ok and header in ("true", "false")
+                degraded = header == "true"
             except (HTTPException, OSError, ValueError):
                 conn.close()
             results.append(((perf_counter_ns() - start) / 1e6, not ok, degraded))
@@ -70,6 +83,13 @@ async def disk_client(args):
         for level in args.concurrency:
             connections = [HTTPConnection("backend", 8000, timeout=15) for _ in range(level)]
             try:
+                # Observe real readiness, never clear failure counters between levels.
+                probe = connections[0]
+                probe.request("GET", "/readyz")
+                response = probe.getresponse()
+                if response.status != 200 or json.loads(response.read()) != {"status": "ok"}:
+                    raise RuntimeError("Breaker is not CLOSED")
+                print("CLOSED", level, "max_connections", maximum, flush=True)
                 with ThreadPoolExecutor(max_workers=level) as pool:
                     for phase, n in (("warm", args.warmup), ("load", args.requests_per_level)):
                         peak = 0
@@ -90,13 +110,13 @@ async def disk_client(args):
                         times, errors, degraded = zip(*records, strict=True)
                         if len(records) != n:
                             raise ValueError("Incomplete disk workload")
-                        failed |= any(errors)
+                        failed |= not disk_ok(errors, degraded, peak)
                         if phase == "load":
                             p50, p95, p99 = np.percentile(times, [50, 95, 99])
                             print(
                                 f"level={level} n={n} rps={n / elapsed:.3f} p50={p50:.3f} p95={p95:.3f} p99={p99:.3f} "
-                                f"errors={sum(errors) * 100 / n:.3f}% degraded={sum(degraded)} db_peak={peak}/{maximum} "
-                                f"pool_limit_reached={peak >= 15}",
+                                f"errors={sum(errors) * 100 / n:.3f}% degraded={sum(degraded)} db_peak={peak}/{POOL_CAP} "
+                                f"pool_limit_reached={peak >= POOL_CAP}",
                                 flush=True,
                             )
                         else:
@@ -204,6 +224,8 @@ async def workload(args, request):
                 async with asyncio.timeout(180):
                     result, headers = await request("POST", "/v1/scoring", payload, {"Idempotency-Key": "key-" + key})
                 elapsed = (perf_counter_ns() - start) / 1e6
+                if headers["X-Fraud-Degraded-Mode"] != "false":
+                    raise ValueError("Unexpected sequential velocity degradation")
                 if result["decision"] != action:
                     raise ValueError("Unexpected scoring decision")
                 if i >= args.warmup:
@@ -371,15 +393,15 @@ def container(args):
                     break
                 time.sleep(0.25)
             print("outbox/projected/shadow", counts, flush=True)
-            outbox, _, shadows = map(int, counts.split("|"))
-            if outbox != n or shadows != n:
+            if not full_projection(counts, n):
                 raise RuntimeError("Incomplete disk outbox or dropped shadow predictions")
             if (
-                query("""SELECT count(*) FROM scoring_outbox WHERE NOT projected
-               AND (payload->'_policy'->>'degraded_mode') IS DISTINCT FROM 'true'""")
+                query(
+                    """SELECT count(*) FROM scoring_outbox WHERE (payload->'_policy'->>'degraded_mode') IS DISTINCT FROM 'false'"""
+                )
                 != "0"
             ):
-                raise RuntimeError("Unexplained projection gap")
+                raise RuntimeError("Persisted degraded or missing velocity audit")
             return result.returncode
         n = (args.samples + args.warmup) * 3 * args.runs
         for _ in range(20):

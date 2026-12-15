@@ -190,7 +190,7 @@ async def run(db, path: Path, source="Latest consumed window"):
         ).all()
     if not rows or any(vector is None or event["schema_hash"] != SCHEMA_HASH for event, vector in rows):
         raise ValueError("Expected consumed events with matching scoring-time snapshots")
-    family = "DualONNX" if registry.ensemble is not None else meta["champion_family"]
+    family = meta.get("release_v12", {}).get("primary", meta["champion_family"])
     arm = family + "-" + registry.uris["champion"].split("#")[1][:16]
     if any(event["model_version"] != arm for event, _ in rows):
         raise ValueError("Window requires a matching single-model baseline")
@@ -209,14 +209,16 @@ async def run(db, path: Path, source="Latest consumed window"):
 def replay():
     """Compare elapsed-time windows to a fixed, earlier validation reference."""
     from backend.app.ml.serving import Registry
-    from ml.src.evaluate_v1_2 import LOCK, RESULT, base, digest
+    from ml.src.evaluate_v1_2 import LOCK, REPLAY, RESULT, base, digest
 
     evidence = json.loads(RESULT.read_text(encoding="utf-8"))
     registry = Registry(base.BUNDLE / "runtime")
-    replay_path = base.DATA / "replay_v12.npz"
+    replay_path = REPLAY
     if digest(LOCK) != evidence["lock_sha256"] or digest(replay_path) != evidence["replay_sha256"]:
         raise ValueError("Replay checksum mismatch")
-    if evidence["holdout"]["ieee-cis"]["activate_blend"] != (registry.ensemble is not None):
+    if evidence["lock_sha256"] != registry.meta["release_v12"]["lock_sha256"] or evidence["holdout"]["ieee-cis"][
+        "activate_blend"
+    ] != (registry.ensemble is not None):
         raise ValueError("Mismatched primary model")
     current = load_reference(base.BUNDLE)
     with np.load(replay_path, allow_pickle=False) as cached:

@@ -1,4 +1,4 @@
-# Learned patterns · WAVE_03 to WAVE_05.5
+# Learned patterns · WAVE_03 to WAVE_07.5
 
 ## [LEARNED_PATTERN: Cost-Matrix-Dominance-Hold]
 
@@ -56,8 +56,20 @@ Measure the release network and host ASGI separately. Release tmpfs cannot estab
 
 Budget the complete Redis operation. A process-local circuit admits one probe after cooldown and ignores late completions from previous generations. Persist a degraded decision in the TX1 audit and leave its projection pending. If the read succeeded and only the post-commit write fails, preserve the committed decision and mark the projection failure separately. A retry must never create another financial row.
 
-HTTP 200 can hide missing features or lost shadow work. Report degraded headers, projection debt, shadow completeness and DB connection pressure together. A short load ramp can remain in OPEN across levels. Keep the 15 ms limit fixed for comparisons and verify recovery on an affected card. See [disk-WAL evidence](../03-performance/latency-benchmark-report.md).
+HTTP 200 can hide missing features or lost shadow work. Report degraded headers, projection debt, shadow completeness and DB connection pressure together. A short load ramp can remain in OPEN across levels. Record the timeout and verify recovery on an affected card. WAVE_07 used 15 ms. See [disk-WAL evidence](../03-performance/latency-benchmark-report.md).
 
 ## [LEARNED_PATTERN: Amount-Weighted-Slice-Calibration]
 
 Recreate the baseline mapping on early Validation before comparing it on later Validation. A mapping refit on the entire Validation split has already seen those labels. Freeze the full calibration grid, weights and parent-model hashes before scoring. Compare slice calibration and financial cost separately. An improvement in the former can increase the latter. Report the chosen component explanation scope and monitor against an earlier reference with equal-duration windows.
+
+## WAVE_07.5 · Redis deadlines and pool headroom
+
+A scheduled timeout can include unrelated HTTP and SQL work on the same event loop. One private loop now owns Redis connections, deadlines and breaker transitions. Preconnect up to the API pool budget, run CPU scoring in threads and keep AsyncSession access in the requesting coroutine. The DB limit of 40 applies to a single API process. Sampled peak was 26 with 25 clients. At 10 clients the previous run had degraded below its pool limit, so these measurements cannot isolate the effect of increasing pool size.
+
+Observe CLOSED before each batch. A replay of an unprojected key can trigger the fifth failed operation without creating another transaction. After cooldown, a single probe repairs history on the affected card. A healthy stress run must have full projection, shadow and identity counts.
+
+## WAVE_07.5 · Model identity and interpretation
+
+A new blend changes the model identity even when its underlying graphs are unchanged. Match the original seed pair under the same transaction-scoped lock as promotion. Retire the previous rows and create a rollback version for the original LightGBM URI. Its prediction and explanation use the single-model path. Historical rows protect the operator's choice across restarts.
+
+Rank the weighted sum of component explanations. Combining only the top three reasons per component could discard a feature important to both. These are raw model contributions. Calibration and policy overrides are separate from the attribution vector. See the [selection record](../04-ml-reports/model-card.md).

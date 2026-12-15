@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### PR-09.1 · WAVE_07.5 · v1.2.0
+
+- Deploy the Validation-ranked DualONNX 60/40 blend. IEEE-CIS simulated loss fell by USD 1,347.210 versus rc1. High-amount bias remains 0.795506. The GPU TabResNet and amount-conditioned maps remain research artifacts. ULB has no promotion.
+- Combine both TreeSHAP vectors before ranking reasons. Run inference and explanation off the API loop. Use an isolated Redis loop, 25/50 ms timeouts, five failures and a five-second cooldown. The API pool defaults to 20 + 20.
+- Enroll the new identity under a transaction advisory lock only for an untouched rc1 seed. Keep the old weights available for rollback and preserve operator changes on restart. No migration or contract changes.
+- Close the local concurrent velocity hold. All 510 disk-backed events have projections and shadows. Sequential p95 passed all 18 runs. Concurrent p95 reached 316.420 ms at 25 clients. See [measurements](docs/03-performance/latency-benchmark-report.md).
+
+### Earlier changes
+
 - PR-09 introduces the v1.2 DualONNX bundle with a distinct model identity. Keep the previous bundle and register the new identity before switching an existing deployment. High-amount bias improved on IEEE-CIS while simulated loss increased by USD 518.938 versus rc1.
 - Redis failures now return a degraded header and retain pending projections. The runtime adds review floors for missing velocity, small card bursts, rapid transactions and high-dollar cold starts. The frozen API body, decision costs and migrations are unchanged.
 - Added disk-backed PostgreSQL concurrency measurements and a chronological replay of all 88,581 IEEE-CIS Holdout rows. The sequential 40 ms gate passes. Full-feature concurrency remains open because the final disk run degraded at 10 and 25. The bounded shadow queue now holds 512 entries and its completeness is checked.

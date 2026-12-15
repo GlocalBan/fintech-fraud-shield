@@ -1,8 +1,11 @@
 """Atomic history lookup for accepted transactions and read-only scoring probes."""
 
 import asyncio
+import logging
+from concurrent.futures import Future
 from decimal import Decimal
 from pathlib import Path
+from threading import Thread
 from time import monotonic
 
 from redis.asyncio import Redis
@@ -10,6 +13,8 @@ from redis.exceptions import RedisError
 
 from backend.app.core.idempotency import KEY
 from shared.feature_spec import MICROS, SCHEMA_HASH, load_feature_spec
+
+logger = logging.getLogger("fraud.http.velocity")
 
 
 def _units(value: Decimal | float, scale: int, maximum: int) -> int:
@@ -24,10 +29,42 @@ def _units(value: Decimal | float, scale: int, maximum: int) -> int:
     return units
 
 
+class VelocityIO:
+    """One private event loop owns Redis sockets and their deadlines, independent of SQL/HTTP callbacks."""
+
+    def __init__(self):
+        self.ready: Future[asyncio.AbstractEventLoop] = Future()
+        self.thread = Thread(target=self._run, name="velocity-io")
+        self.thread.start()
+        self.loop = self.ready.result()
+
+    def _run(self):
+        async def serve():
+            self.stop = asyncio.Event()
+            self.ready.set_result(asyncio.get_running_loop())
+            await self.stop.wait()
+
+        try:
+            asyncio.run(serve())
+        except BaseException as exc:
+            if not self.ready.done():
+                self.ready.set_exception(exc)
+            raise
+
+    async def run(self, operation):
+        if asyncio.get_running_loop() is self.loop:
+            return await operation
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(operation, self.loop))
+
+    async def close(self):
+        self.loop.call_soon_threadsafe(self.stop.set)
+        await asyncio.to_thread(self.thread.join)
+
+
 class CircuitBreaker:
     """One event loop owns the state. Ignore late completions from a previous generation."""
 
-    def __init__(self, timeout_ms=15, failure_threshold=3, recovery_timeout_sec=10.0):
+    def __init__(self, timeout_ms=50, failure_threshold=5, recovery_timeout_sec=5.0):
         self.timeout = timeout_ms / 1000
         self.threshold = failure_threshold
         self.recovery = recovery_timeout_sec
@@ -40,6 +77,7 @@ class CircuitBreaker:
         self.generation += 1
         self.retry_at = monotonic() + self.recovery
         self.state = "OPEN"
+        logger.warning("velocity_open")
 
     async def call(self, operation, **kwargs):
         if self.state == "HALF_OPEN":
@@ -48,11 +86,13 @@ class CircuitBreaker:
             if monotonic() < self.retry_at:
                 return None
             self.state = "HALF_OPEN"
+            logger.info("velocity_half_open")
         generation = self.generation
         try:
             async with asyncio.timeout(self.timeout):
                 result = await operation(**kwargs)
-        except (RedisError, OSError, TimeoutError):
+        except (RedisError, OSError, TimeoutError) as exc:
+            logger.warning("velocity_unavailable %s", type(exc).__name__)
             if self.generation == generation:
                 self.failures += 1
                 if self.state == "HALF_OPEN" or self.failures >= self.threshold:
@@ -64,6 +104,8 @@ class CircuitBreaker:
             raise
         if generation == self.generation:
             self.failures = 0
+            if self.state == "HALF_OPEN":
+                logger.info("velocity_recovered")
             self.state = "CLOSED"
         return result
 
@@ -75,8 +117,18 @@ class RedisOnlineStore:
     expires after the retention horizon. The database owns durable transaction identity.
     """
 
-    def __init__(self, client: Redis, *, schema_hash: str = SCHEMA_HASH, timeout_ms: int = 15) -> None:
-        self.breaker = CircuitBreaker(timeout_ms)
+    def __init__(
+        self,
+        client: Redis,
+        *,
+        schema_hash: str = SCHEMA_HASH,
+        timeout_ms: int = 50,
+        failure_threshold: int = 5,
+        recovery_timeout_sec: float = 5.0,
+        io: VelocityIO | None = None,
+    ) -> None:
+        self.io = io
+        self.breaker = CircuitBreaker(timeout_ms, failure_threshold, recovery_timeout_sec)
         spec = load_feature_spec(schema_hash)
         self._columns = spec.model_columns
         self._windows = (spec.hour * MICROS, spec.day * MICROS, spec.week * MICROS, spec.std_floor)
@@ -89,10 +141,28 @@ class RedisOnlineStore:
         return dict.fromkeys(self._columns, 0.0)
 
     async def velocity(self, **kwargs):
-        return await self.breaker.call(self.lookup, **kwargs)
+        operation = self.breaker.call(self.lookup, **kwargs)
+        return await self.io.run(operation) if self.io else await operation
+
+    async def warm_pool(self, count):
+        """Hold the sockets until the end so the first burst avoids simultaneous TCP handshakes."""
+        pool = self._client.connection_pool
+        sockets = []
+        try:
+            for _ in range(count):
+                sockets.append(await pool.get_connection())
+        except (RedisError, OSError, TimeoutError):
+            logger.warning("velocity_pool_cold")
+        finally:
+            for connection in sockets:
+                await pool.release(connection)
 
     async def preload(self) -> None:
-        await self._client.script_load(self._script.script)
+        operation = self._client.script_load(self._script.script)
+        if self.io:
+            await self.io.run(operation)
+        else:
+            await operation
 
     async def lookup(
         self,

@@ -1,4 +1,49 @@
-# WAVE_07 · PR-09 · Release v1.2 load and recovery
+# WAVE_07.5 · PR-09.1 · Local latency and resilience
+
+The full-velocity disk run passed at all three concurrency levels. Sequential runs passed the 40 ms gate. At 25 concurrent clients, p95 was 316.420 ms. The sequential threshold does not describe concurrent latency.
+
+## Disk WAL before and after
+
+The same command used 20 warmups and 150 measured requests at each level. PostgreSQL used a project-owned volume, ext2/ext3 for pg_wal, fsync on, synchronous_commit on, and no tmpfs. The client checked CLOSED before each level without resetting the breaker. Every current response must carry an explicit degradation header. The benchmark fails on degraded work, HTTP errors, incomplete writes or a sampled peak reaching the 40-connection API cap.
+
+```powershell
+python scripts/benchmark_latency.py --mode container-disk-load --concurrency 1,10,25 --requests-per-level 150 --warmup 20
+```
+
+| Wave | Clients | RPS | p50 ms | p95 ms | p99 ms | Errors | Degraded | Peak / API cap | At cap |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 07 | 1 | 52.488 | 19.011 | 22.191 | 24.621 | 0% | 0/150 | 2/15 | No |
+| 07 | 10 | 122.343 | 77.383 | 114.684 | 120.877 | 0% | 150/150 | 11/15 | No |
+| 07 | 25 | 133.500 | 178.225 | 245.919 | 285.345 | 0% | 150/150 | 15/15 | Yes |
+| 07.5 | 1 | 51.879 | 19.088 | 21.759 | 25.171 | 0% | 0/150 | 2/40 | No |
+| 07.5 | 10 | 94.045 | 103.862 | 136.776 | 147.338 | 0% | 0/150 | 11/40 | No |
+| 07.5 | 25 | 99.615 | 243.494 | 316.420 | 374.349 | 0% | 0/150 | 26/40 | No |
+
+All 60 current warmups had zero errors and zero degraded responses. SQL confirmed 510 distinct external IDs, 510 distinct keys, 510 outbox rows, 510 projections, zero pending and 510 shadows. The prior run had 338 pending. Prior rates at 10 and 25 clients include fallback handling that omitted velocity work. The sampler counts other client backends, including idle pool connections, against a server limit of 100. This short test used new cards and cannot characterize a hot card or sustained saturation.
+
+## Redis stop and start
+
+With the release backend running, stopping Redis produced four HTTP 200 responses for four USD 250 requests on one card. Each returned REVIEW and `X-Fraud-Degraded-Mode: true`. SQL showed four review cases and four degraded, unprojected outbox rows. Replaying the first key triggered the fifth failure and opened the circuit with four transactions still pending. Readiness reported degraded. After Redis restarted and the five-second cooldown elapsed, the next affected-card request returned 200 with the header false. The logs showed OPEN, HALF_OPEN and recovery to CLOSED once each. SQL showed five projected rows. No HTTP 500 occurred.
+
+## Sequential client p95 in ms
+
+| Topology | Run | APPROVE | REVIEW | BLOCK |
+|---|---:|---:|---:|---:|
+| Release HTTP | 1 | 14.578 | 16.475 | 16.161 |
+| Release HTTP | 2 | 15.264 | 15.226 | 17.409 |
+| Release HTTP | 3 | 14.130 | 15.972 | 16.372 |
+| Host ASGI | 1 | 32.398 | 35.165 | 37.983 |
+| Host ASGI | 2 | 33.942 | 38.244 | 35.664 |
+| Host ASGI | 3 | 35.244 | 39.598 | 36.158 |
+
+Each cell contains 100 observations after 10 warmups. REVIEW and BLOCK use explicit benchmark rules. The Release HTTP run recorded 990/990/990 outbox rows, projections and shadows. The slowest ASGI cell had 0.402 ms of margin. All disposable stacks left zero containers, volumes and networks.
+
+```powershell
+python scripts/benchmark_latency.py --mode container --samples 100 --runs 3 --warmup 10 --threshold-ms 40
+python scripts/benchmark_latency.py --mode asgi --samples 100 --runs 3 --warmup 10 --threshold-ms 40
+```
+
+## Historical WAVE_07 · PR-09
 
 **Local sequential SLA passes. Concurrent full-feature serving remains unverified.** The final PostgreSQL disk run returned zero HTTP errors, yet every measured request at levels 10 and 25 used degraded mode. These two rates describe fallback capacity. Do not use them to size normal scoring.
 

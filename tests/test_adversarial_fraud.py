@@ -52,18 +52,18 @@ async def test_outage_recovery(live, monkeypatch, fault):
 
     monkeypatch.setattr(state.store, "lookup", offline)
     monkeypatch.setattr(state.registry, "predict", lambda role, row: 0.001)
-    for i in range(4):
+    for i in range(6):
         response = await post(client, f"blind-{i}", 250)
         assert check(response, "post", "/v1/scoring", 200)["decision"] == "REVIEW"
         assert response.headers["X-Fraud-Degraded-Mode"] == "true"
         meta, projected = await audit(state, f"blind-{i}")
         assert not projected and meta["degraded_mode"] and meta["guard"] == "DEGRADED_HIGH_AMOUNT"
     breaker = state.store.breaker
-    assert len(calls) == 3 and breaker.state == "OPEN"
+    assert len(calls) == 5 and breaker.state == "OPEN"
     start = perf_counter()
     assert await state.store.velocity() is None
     elapsed = (perf_counter() - start) * 1000
-    assert elapsed < 1 and len(calls) == 3
+    assert elapsed < 1 and len(calls) == 5
     assert (await post(client, "blind-0", 250)).headers["X-Fraud-Degraded-Mode"] == "true"
     breaker.retry_at = 0
 
@@ -79,7 +79,7 @@ async def test_outage_recovery(live, monkeypatch, fault):
     monkeypatch.setattr(state.store, "lookup", original)
     assert (await post(client, "blind-0", 250)).headers["X-Fraud-Degraded-Mode"] == "true"
     assert (await audit(state, "blind-0"))[1]
-    print(fault, "4x200, OPEN bypass ms", elapsed, "HALF_OPEN -> CLOSED")
+    print(fault, "6x200, OPEN bypass ms", elapsed, "HALF_OPEN -> CLOSED")
 
 
 @pytest.mark.asyncio

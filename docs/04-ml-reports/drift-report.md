@@ -10,10 +10,10 @@ Frozen 12-column schema `fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f
 
 | Window | Event seconds | Rows | Schema | Max missing delta (pp) | Max velocity KS | Max zero-rate delta (pp) | log1p(amount) PSI | Amount KS p | Score KS |
 |---|---|---:|---|---:|---:|---:|---:|---:|---:|
-| W1 | 13151880..13816672 | 23,725 | PASS | 2.8904 | 0.062957 | 4.2110 | 0.001889 | 0.0007195 | 0.011234 |
-| W2 | 13816752..14481468 | 22,358 | PASS | 2.3913 | 0.080805 | 7.1547 | 0.004596 | 0.002817 | 0.041393 |
-| W3 | 14481550..15145773 | 22,604 | PASS | 4.1579 | 0.063014 | 6.0926 | 0.003867 | 0.003491 | 0.021413 |
-| W4 | 15146326..15811131 | 19,894 | PASS | 0.2608 | 0.019126 | 1.9126 | 0.002260 | 0.008789 | 0.023040 |
+| W1 | 13151880..13816672 | 23,725 | PASS | 2.8904 | 0.062957 | 4.2110 | 0.001889 | 0.0007195 | 0.009205 |
+| W2 | 13816752..14481468 | 22,358 | PASS | 2.3913 | 0.080805 | 7.1547 | 0.004596 | 0.002817 | 0.040432 |
+| W3 | 14481550..15145773 | 22,604 | PASS | 4.1579 | 0.063014 | 6.0926 | 0.003867 | 0.003491 | 0.020328 |
+| W4 | 15146326..15811131 | 19,894 | PASS | 0.2608 | 0.019126 | 1.9126 | 0.002260 | 0.008789 | 0.020929 |
 
 Missingness includes imputation sentinels. Maxima are absolute. Zero velocity includes legitimate cold starts. Amount PSI uses fixed log1p reference deciles with ties merged and a 1e-6 probability floor. KS is the two-sample statistic except for the Evidently amount p-value. Score KS is informational and cannot establish fraud accuracy.
 

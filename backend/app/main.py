@@ -12,7 +12,7 @@ from backend.app.core.errors import install_error_handlers, problem
 from backend.app.core.idempotency import IdempotencyKeyMiddleware
 from backend.app.core.observability import install_observability
 from backend.app.db.session import Database
-from backend.app.feature_store.redis_online_store import RedisOnlineStore
+from backend.app.feature_store.redis_online_store import RedisOnlineStore, VelocityIO
 from backend.app.ml.serving import Registry, SchemaMismatch
 from backend.app.services.model_service import active, seed
 from backend.app.services.shadow_runner import ShadowRunner
@@ -26,18 +26,37 @@ async def lifespan(app: FastAPI):
     settings = state.settings
     settings.validate_release()
     state.error = "DEPENDENCY_UNAVAILABLE"
-    redis = db = shadow = None
+    redis = db = shadow = io = None
     try:
         try:
             state.registry = Registry(settings.model_artifacts_dir)
             if settings.database_url is not None:
-                db = state.db = Database(settings.database_url.get_secret_value(), pre_ping=False)
-                timeout = settings.redis_timeout_ms / 1000
-                redis = state.redis = Redis.from_url(
-                    settings.redis_url.get_secret_value(), socket_timeout=timeout, socket_connect_timeout=timeout
+                db = state.db = Database(
+                    settings.database_url.get_secret_value(),
+                    pre_ping=False,
+                    pool_size=settings.db_pool_size,
+                    max_overflow=settings.db_max_overflow,
                 )
-                state.store = RedisOnlineStore(redis, timeout_ms=settings.redis_timeout_ms)
-                await state.store.breaker.call(state.store.preload)
+                io = VelocityIO()
+                redis = state.redis = Redis.from_url(
+                    settings.redis_url.get_secret_value(),
+                    socket_timeout=settings.redis_op_timeout_ms / 1000,
+                    socket_connect_timeout=settings.redis_connect_timeout_ms / 1000,
+                    max_connections=settings.redis_max_connections,
+                )
+                state.store = RedisOnlineStore(
+                    redis,
+                    timeout_ms=settings.redis_op_timeout_ms,
+                    failure_threshold=settings.failure_threshold,
+                    recovery_timeout_sec=settings.recovery_timeout_sec,
+                    io=io,
+                )
+                await io.run(state.store.breaker.call(state.store.preload))
+                await io.run(
+                    state.store.warm_pool(
+                        min(settings.redis_max_connections, settings.db_pool_size + settings.db_max_overflow)
+                    )
+                )
                 async with db.transaction() as session:
                     await seed(session, state.registry)
                 shadow = state.shadow = ShadowRunner(db.sessions, state.registry, state.shadow_errors)
@@ -50,8 +69,12 @@ async def lifespan(app: FastAPI):
     finally:
         if shadow:
             await shadow.close()
-        if redis is not None:
-            await redis.aclose()
+        if io is not None:
+            try:
+                if redis is not None:
+                    await io.run(redis.aclose())
+            finally:
+                await io.close()
         if db:
             await db.dispose()
 

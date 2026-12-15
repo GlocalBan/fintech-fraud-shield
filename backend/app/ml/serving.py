@@ -8,10 +8,38 @@ import joblib  # type: ignore[import-untyped]
 import numpy as np
 import onnxruntime as ort  # type: ignore[import-untyped]
 
-from backend.app.ml.portable import Isotonic, ProbabilityMap
+from backend.app.ml.portable import NeuralPath, calibrated, load_map
 from shared.feature_spec import SCHEMA_HASH, load_feature_spec
 
 ROLES = ("champion", "challenger")
+
+
+BRANCHES = (*ROLES, "tabresnet")
+
+
+def weights_of(config):
+    if "weights" in config:
+        return tuple(config["weights"])
+    w = config["w"]
+    return (w, 1 - w, 0.0)
+
+
+def ensemble_scores(sessions, rows, weights, maps, *, neural_rows=None, amount=None):
+    result = np.zeros(len(rows))
+    if amount is None:
+        amount = rows[:, 0]
+    for key, w in zip(BRANCHES, weights, strict=True):
+        if not w:
+            continue
+        neural = key == "tabresnet"
+        features = neural_rows if neural and neural_rows is not None else rows
+        raw = sessions[key].run(None, {"features": features})[0][:, 0 if neural else 1].astype(float)
+        if not np.isfinite(raw).all() or (not neural and not np.all((raw >= 0) & (raw <= 1))):
+            raise ValueError("Invalid ensemble output")
+        result += w * calibrated(maps[key], raw, amount, neural)
+    if not np.all((result >= 0) & (result <= 1 + 1e-12)):
+        raise ValueError("Invalid calibration")
+    return np.minimum(result, 1.0)
 
 
 class SchemaMismatch(ValueError):
@@ -56,22 +84,33 @@ class Registry:
                 raise SchemaMismatch
             self.sessions[role] = session
             self.uris[role] = f"{role}.onnx#{sha256(data).hexdigest()}"
+        self.baseline_uri = self.uris["champion"]
         self.calibrators = joblib.load(directory / "calibrator.joblib")
         self.ensemble = self.meta.get("blend_v12")
-        self.maps: dict[str, Isotonic | ProbabilityMap] = {}
+        self.maps: dict = {}
         if self.ensemble is not None:
             config = self.ensemble
-            if config["graphs"] != self.uris or not 0 <= config["w"] <= 1 or not all(config["checks"].values()):
+            weights = weights_of(config)
+            graphs = self.uris.copy()
+            if len(weights) != 3 or not all(0 <= w <= 1 for w in weights) or abs(sum(weights) - 1) > 1e-12:
+                raise ValueError("Invalid simplex")
+            if weights[2]:
+                data = (directory / "tabresnet.onnx").read_bytes()
+                graphs["tabresnet"] = "tabresnet.onnx#" + sha256(data).hexdigest()
+                net = ort.InferenceSession(data, sess_options=options, providers=["CPUExecutionProvider"])
+                props = net.get_modelmeta().custom_metadata_map
+                if (
+                    props.get("schema_hash") != SCHEMA_HASH
+                    or props.get("family") != "TabResNet"
+                    or net.get_inputs()[0].shape != [None, len(self.order)]
+                    or net.get_outputs()[0].shape != [None, 1]
+                ):
+                    raise SchemaMismatch
+                self.sessions["tabresnet"] = net
+            if config["graphs"] != graphs or not config["checks"] or not all(config["checks"].values()):
                 raise ValueError("Invalid blend bundle")
-            for role in ROLES:
-                params = config["maps"][role]
-                if params["name"] == "sigmoid":
-                    self.maps[role] = ProbabilityMap(params["slope"], params["intercept"])
-                elif params["name"] == "isotonic":
-                    self.maps[role] = Isotonic(np.asarray(params["x"]), np.asarray(params["y"]), params["gain"])
-                else:
-                    raise ValueError("Unsupported blend calibrator")
-            # A deployment with the old registry must explicitly enroll the new model identity.
+            self.maps = {role: load_map(params) for role, params in config["maps"].items()}
+            # Bind the serving identity to both graph digests and the calibration lock.
             key = sha256(json.dumps(config, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
             self.uris["champion"] = "metadata.json#" + key
         shap = joblib.load(directory / "shap_explainer.joblib")
@@ -80,6 +119,8 @@ class Registry:
             packed = directory / "runtime"
             if (packed / "challenger.onnx").read_bytes() == (directory / "challenger.onnx").read_bytes():
                 self.explainers["challenger"] = joblib.load(packed / "shap_explainer.joblib")["challenger"]
+        if "tabresnet" in self.sessions:
+            self.explainers["tabresnet"] = NeuralPath(self.sessions["tabresnet"], config["background"])
         for role in ROLES:
             self.predict(role, np.zeros((1, len(self.order)), dtype=np.float32))
         if (
@@ -116,14 +157,14 @@ class Registry:
 
     def primary_scores(self, rows):
         if self.ensemble is not None:
-            return self.blend(rows, self.ensemble["w"], self.maps)
+            return ensemble_scores(self.sessions, rows, weights_of(self.ensemble), self.maps)
         raw = self.sessions["champion"].run(None, {"features": rows})[0][:, 1].astype(float)
         return self.calibrators["champion"].predict(raw)
 
     def predict(self, role, row):
         if role == "champion" and self.ensemble is not None:
             return float(self.primary_scores(row)[0])
-        return self.single(role, row)
+        return self.single("champion" if role == "baseline" else role, row)
 
     def single(self, role, row):
         raw = self.sessions[role].run([self.meta["onnx_output_name"]], {self.meta["onnx_input_name"]: row})[0]
@@ -134,10 +175,19 @@ class Registry:
             raise ValueError("Invalid calibrated probability")
         return prob
 
+    def contributions(self, role, row):
+        if role == "champion" and self.ensemble is not None:
+            return sum(
+                w * np.ravel(self.explainers[k].shap_values(row))
+                for k, w in zip(BRANCHES, weights_of(self.ensemble), strict=True)
+                if w
+            )
+        return np.ravel(self.explainers["champion" if role == "baseline" else role].shap_values(row))
+
     def reasons(self, role, row, decision):
         if decision == "APPROVE":
             return []
-        values = np.ravel(self.explainers[role].shap_values(row))
+        values = self.contributions(role, row)
         if len(values) != len(self.order) or not np.isfinite(values).all():
             raise ValueError("Invalid explanation")
         return [

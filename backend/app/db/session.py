@@ -6,9 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 
 class Database:
-    def __init__(self, url: str | URL, *, pre_ping: bool = True) -> None:
+    def __init__(self, url: str | URL, *, pre_ping: bool = True, pool_size: int = 20, max_overflow: int = 20) -> None:
         self.engine = create_async_engine(
-            url, pool_pre_ping=pre_ping, pool_size=5, max_overflow=10, hide_parameters=True
+            url, pool_pre_ping=pre_ping, pool_size=pool_size, max_overflow=max_overflow, hide_parameters=True
         )
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
 

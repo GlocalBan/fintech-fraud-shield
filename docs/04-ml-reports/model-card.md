@@ -1,4 +1,58 @@
-# Fraud scoring model card · WAVE_07 / PR-09
+# Fraud scoring model card · WAVE_07.5 / PR-09.1
+
+**Serving winner — DualONNX-1D** (`DualONNX-c0743ae9a25e7975`). The IEEE-CIS model blends 60% LightGBM isotonic and 40% XGBoost sigmoid. Both maps use square-root amount weighting. Compared with rc1, realized policy loss fell by USD 1,347.210 and bias for amounts of USD 500 or more improved from 0.758644 to 0.795506. This slice remains 20.45% below observed fraud. Its loss rose by USD 350.990 to USD 51,279.654. The global gain does not establish an improvement for every amount band.
+
+## Training and selection
+
+A single NVIDIA GeForce RTX 4070 Laptop GPU ran PyTorch 2.14.1+cu130 on cuda:0. The 128-unit residual network used two LayerNorm/SiLU blocks with 0.2 dropout, amount-weighted BCE, AdamW, cosine annealing and seed 42. Signed-log inputs, train-only 0.1% and 99.9% clipping bounds and standardization are in the pure opset 17 graph. The IEEE-CIS graph uses the 12 frozen fields. ULB uses Amount and V3, V4, V7, V10, V11, V12, V14, V16, V17, V18 and V27. Its trees retain the original 29 inputs. ULB is a separate stress experiment.
+
+| Dataset | Train | Early / late Validation | Embargo s | Best / total epochs | Train s | ONNX bytes | PyTorch vs CPU ORT max error |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| IEEE-CIS | 403,214 | 32,231 / 40,380 | 259,200 | 20 / 26 | 10.644844 | 144,205 | 2.38419e-6 |
+| ULB | 191,583 | 8,682 / 17,239 | 3,600 | 11 / 17 | 3.235977 | 144,148 | 5.72205e-6 |
+
+Each export check used 1,000 early Validation rows with the trained network in CPU eval mode. Only the early window informed early stopping and initial calibration. For each arm, screen unweighted, log1p and square-root weights on late Validation. Compare sigmoid and isotonic against an L2 logistic map of logit, log1p(amount) and their interaction. Constraining the slope at USD 0 and 1,000,000 keeps it positive throughout. The four-scalar mapping took 0.000302 ms per call in a local microbenchmark.
+
+After selecting branch mappings, evaluate nine interior Dual weights and 36 interior Tri weights per dimension at increments of 0.1. Within each family prefer candidates improving high-amount bias and minimize Validation loss. Refit maps on Validation and lock the finalist ranking, graph hashes, native and prior selection digests before opening Holdout. The selection SHA-256 is `f762c6aaab84b6366a657fd7ea24cdf236b6bf014e5d474ef28c4bc0702cdc67`.
+
+| IEEE-CIS Validation rank | LGBM / XGB / NN | Loss USD | Bias ≥ 500 |
+|---|---|---:|---:|
+| rc1 reference | 1 / 0 / 0 | 112,061.504 | 0.690005 |
+| 1 · Dual-1D | 0.6 / 0.4 / 0 | 110,689.526 | 0.771166 |
+| 2 · Tri-1D | 0.2 / 0.7 / 0.1 | 111,206.414 | 0.803997 |
+| 3 · Tri-2D | 0.1 / 0.8 / 0.1 | 111,571.720 | 0.946227 |
+| 4 · Dual-2D | 0.1 / 0.9 / 0 | 112,241.386 | 0.926386 |
+
+## Locked comparisons
+
+Accept the first finalist in Validation order that improves both loss and absolute high-amount bias versus rc1. Require all seven checks, covering paired PR-AUC gain over Logistic, lower loss than Logistic and always-approve separately, action limits, ONNX parity and latency together, scalar policy parity and all four calibration slices. ONNX limits are maximum difference below 1e-5 and p95 below 0.5 ms over 1,000 single-row calls.
+
+| Dataset | Candidate | PR-AUC | Top 100 | Loss USD | Bias ≥ 500 | A / R / B % | ONNX p95 ms | Gates |
+|---|---|---:|---:|---:|---:|---|---:|---:|
+| ieee-cis | rc1 | 0.200393 | 0.74 | 243,386.978 | 0.758644 | 81.379 / 17.880 / 0.742 | 0.077510 | 7/7 |
+| ieee-cis | wave07 | 0.202020 | 0.76 | 243,905.916 | 0.794487 | 80.288 / 19.001 / 0.711 | 0.094000 | 7/7 |
+| ieee-cis | DualONNX-1D | 0.201642 | 0.76 | 242,039.768 | 0.795506 | 80.490 / 18.801 / 0.709 | 0.092005 | 7/7 |
+| ieee-cis | TriONNX-1D | 0.206364 | 0.81 | 242,392.276 | 0.801734 | 80.557 / 18.758 / 0.685 | 0.150800 | 7/7 |
+| ieee-cis | TriONNX-2D | 0.200466 | 0.75 | 245,576.366 | 0.907117 | 80.883 / 18.175 / 0.942 | 0.132305 | 7/7 |
+| ieee-cis | DualONNX-2D | 0.198279 | 0.73 | 245,107.898 | 0.895352 | 80.974 / 18.020 / 1.006 | 0.102110 | 7/7 |
+| ulb | rc1 | 0.034286 | 0.07 | 4,806.584 | 0.930895 | 99.583 / 0.396 / 0.021 | 0.052305 | 5/7 |
+| ulb | wave07 | 0.747297 | 0.40 | 3,334.110 | 0.885567 | 99.663 / 0.314 / 0.023 | 0.091010 | 6/7 |
+| ulb | TriONNX-1D | 0.764008 | 0.40 | 2,516.366 | 0.530183 | 99.909 / 0.044 / 0.047 | 0.174505 | 6/7 |
+| ulb | TriONNX-2D | 0.765039 | 0.39 | 2,509.060 | 0.542044 | 99.911 / 0.042 / 0.047 | 0.152600 | 6/7 |
+| ulb | DualONNX-1D | 0.716054 | 0.40 | 2,615.470 | 0.951693 | 99.881 / 0.061 / 0.059 | 0.092310 | 6/7 |
+| ulb | DualONNX-2D | 0.742929 | 0.40 | 3,555.510 | 0.799097 | 99.630 / 0.353 / 0.016 | 0.092800 | 6/7 |
+
+IEEE-CIS has 88,581 transactions. Top 100 counts distinct card proxies. ULB has 42,724 transactions and uses transaction precision. The baseline uses raw rank for continuity and ensembles use blended probabilities. The model-only v1.1 simulation excludes runtime rules and degraded overrides. These cohorts have been used in previous waves, so this single pass is not independent external validation.
+
+Dual-1D achieved ECE 0.004580, Brier 0.030527 and maximum aggregate probability difference 1.376e-6. Its paired 1,000-resample 95% PR-AUC gain interval against Logistic was [0.107910, 0.131791]. Tri-1D had higher CP@100 but ranked second on Validation. Both amount-conditioned contenders increased loss versus rc1. No ULB finalist passed the paired PR-AUC check. The ULB baseline stays as reference only.
+
+## Serving and audit
+
+The runtime packs the two active graphs and both TreeSHAP kernels. For REVIEW and BLOCK the API ranks the absolute weighted sum of the raw contributions. These values do not decompose the post-calibration probability or rule overrides. Maximum difference versus native composition was zero on 32 Validation rows. Local median times were 0.721 ms for composite review and 0.000077 ms for the APPROVE skip. The inactive neural explainer averages two opposite feature-order paths and conserves the logit difference to its training median baseline. It is a two-path estimate, not an exhaustive Shapley calculation.
+
+See [setup and rollout](../../README.md) and [disk-WAL evidence](../03-performance/latency-benchmark-report.md). Preserve the selection and one-shot receipt. Replay uses cached scores from that pass.
+
+## Historical WAVE_07 / PR-09
 
 **Release v1.2 candidate · DualONNX** uses the two resident IEEE-CIS graphs with equal weights. Stage 5 accepts the improvement in high-amount calibration. The loss comparison against rc1 is unfavorable. Production load approval remains open because velocity fell back under concurrency. See the [disk-WAL results](../03-performance/latency-benchmark-report.md).
 

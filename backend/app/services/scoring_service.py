@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ from sqlalchemy import Table, bindparam, false, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import FraudPrediction, ReviewCase, RiskRule, ScoringOutbox, Transaction
+from backend.app.ml.serving import weights_of
 from backend.app.services.model_service import MODEL_REVISION, artifact, policy_audit, scoring_models
 from backend.app.services.rule_engine import guard_reason, match_rule
 from shared.feature_spec import SCHEMA_HASH
@@ -122,16 +124,21 @@ async def predict(session, state, tx, fingerprint, started):
     row = state.registry.vector(tx.features, history)
     amount = float(tx.amount)
     rule = match_rule({"amount": amount, **history}, rules)
-    prob = state.registry.predict(role, row)
+    prob = await asyncio.to_thread(state.registry.predict, role, row)
     audit = policy_audit(prob, amount, rule)
     if role == "champion" and state.registry.ensemble is not None:
-        audit.update(blend_weight=state.registry.ensemble["w"], explanation_component="LightGBM")
+        weights = weights_of(state.registry.ensemble)
+        audit.update(
+            blend_weight=weights[0],
+            blend_weights=weights,
+            explanation_components=[k for k, w in zip(("LightGBM", "XGBoost", "TabResNet"), weights, strict=True) if w],
+        )
     guard = guard_reason(amount, history, degraded)
     audit.update(degraded_mode=degraded, guard=guard)
     if guard and audit["action"] == "APPROVE":
         audit["action"] = "REVIEW"
     action = audit["action"]
-    reasons = state.registry.reasons(role, row, action)
+    reasons = [] if action == "APPROVE" else await asyncio.to_thread(state.registry.reasons, role, row, action)
     result = {
         "transaction_id": str(tx.id),
         "calibrated_prob": prob,

@@ -116,7 +116,7 @@ async def live(stack):
     ):
         assert (await client.get("/readyz")).status_code == 200
         state = app.state
-        await state.redis.flushdb()
+        await state.store.io.run(state.redis.flushdb())
         yield client, state
     assert state.shadow.worker.done()
 
@@ -196,7 +196,7 @@ async def test_idempotency(live):
     assert len({r.content for r in replies}) == 1
     await state.shadow.queue.join()
     assert await counts(state) == (1, 1, 1, 1, 1)
-    assert await state.redis.zcard("{velocity}:card:card_same") == 1
+    assert await state.store.io.run(state.redis.zcard("{velocity}:card:card_same")) == 1
     check(await post(client, "same", 121), "post", "/v1/scoring", 409)
     check(await post(client, "same", key="other"), "post", "/v1/scoring", 409)
     check(await post(client, "different", key="key-same"), "post", "/v1/scoring", 409)
@@ -244,7 +244,7 @@ async def test_mid_transaction_rollback(live, table):
     try:
         check(await post(client, "rollback"), "post", "/v1/scoring", 503)
         assert await counts(state) == (0, 0, 0, 0, 0)
-        assert await state.redis.dbsize() == 0
+        assert await state.store.io.run(state.redis.dbsize()) == 0
         print("Rollback after", table, "0 orphans")
     finally:
         async with state.db.transaction() as session:
@@ -272,7 +272,7 @@ async def test_projection_repair(live, monkeypatch):
             ).one() == (False, True)
     assert (await counts(state))[:2] == (1, 1)
     check(await post(client, "pending"), "post", "/v1/scoring", 200)
-    assert await state.redis.zcard("{velocity}:card:card_pending") == 1
+    assert await state.store.io.run(state.redis.zcard("{velocity}:card:card_pending")) == 1
     assert (await counts(state))[:2] == (1, 1)
 
 
@@ -341,10 +341,10 @@ async def test_active_cache_epoch(live):
 async def test_lua_preload_and_noscript(live, monkeypatch):
     client, state = live
     redis = state.redis
-    assert await redis.script_exists(state.store._script.sha) == [True]
-    await redis.script_flush()
+    assert await state.store.io.run(redis.script_exists(state.store._script.sha)) == [True]
+    await state.store.io.run(redis.script_flush())
     await state.store.preload()
-    assert await redis.script_exists(state.store._script.sha) == [True]
+    assert await state.store.io.run(redis.script_exists(state.store._script.sha)) == [True]
     commands = []
     execute = redis.execute_command
 
@@ -355,11 +355,11 @@ async def test_lua_preload_and_noscript(live, monkeypatch):
     monkeypatch.setattr(redis, "execute_command", tracked)
     check(await post(client, "lua-warm"), "post", "/v1/scoring", 200)
     assert commands == ["EVALSHA", "EVALSHA"]
-    await redis.script_flush()
+    await state.store.io.run(redis.script_flush())
     commands.clear()
     check(await post(client, "lua-cold"), "post", "/v1/scoring", 200)
     assert commands == ["EVALSHA", "SCRIPT LOAD", "EVALSHA", "EVALSHA"]
-    assert await redis.zcard("{velocity}:card:card_lua-cold") == 1
+    assert await state.store.io.run(redis.zcard("{velocity}:card:card_lua-cold")) == 1
 
 
 @pytest.mark.asyncio
@@ -531,7 +531,7 @@ async def test_shadow_db_failure(live):
 async def test_missing_projection_and_claim(live):
     client, state = live
     check(await post(client, "previous"), "post", "/v1/scoring", 200)
-    await state.redis.flushdb()
+    await state.store.io.run(state.redis.flushdb())
     rule = {
         "rule_id": "velocity",
         "action": "REVIEW",
@@ -543,7 +543,7 @@ async def test_missing_projection_and_claim(live):
     payload = {**body("later"), "card_uid": "card_previous", "tx_timestamp": "2026-12-01T11:00:01Z"}
     r = await client.post("/v1/scoring", json=payload, headers={"Idempotency-Key": "later"})
     assert check(r, "post", "/v1/scoring", 200)["decision"] == "REVIEW"
-    assert await state.redis.zcard("{velocity}:card:card_previous") == 2
+    assert await state.store.io.run(state.redis.zcard("{velocity}:card:card_previous")) == 2
     item = check(await client.get("/v1/cases"), "get", "/v1/cases", 200)["items"][0]
     path = "/v1/cases/" + item["case_id"]
     replies = await race(lambda: client.patch(path, json={"event": "claim", "expected_version": 1}))

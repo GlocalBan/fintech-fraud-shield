@@ -30,60 +30,47 @@ def portable_calibration(cal, gain=10):
 
 
 def prepare_v12(source):
-    from hashlib import sha256
-
-    from ml.src.evaluate_v1_2 import LOCK, RESULT, VALIDATION, base, digest, eligible
+    from ml.src.evaluate_v1_2 import RECEIPT, REPLAY, RESULT, base, digest, promote, verify
 
     report = json.loads(RESULT.read_text(encoding="utf-8"))
-    if digest(LOCK) != report["lock_sha256"]:
-        raise ValueError("Selection checksum mismatch")
-    previous, validation, locked = joblib.load(LOCK)
-    if previous != digest(base.LOCK) or validation != digest(VALIDATION):
-        raise ValueError("Validation evidence mismatch")
+    locked = report["lock_sha256"]
+    if RECEIPT.read_text(encoding="utf-8") != locked or digest(REPLAY) != report["replay_sha256"]:
+        raise ValueError("Invalid evaluation evidence")
+    selection = verify(locked)["ieee-cis"]
     primary = report["holdout"]["ieee-cis"]
-    rc, blend = (primary["models"][k] for k in ("rc1", "blend"))
-    chosen = locked["ieee-cis"]
+    models = primary["models"]
+    candidates = {m["name"]: m for m in selection["finalists"]}
+    winner = promote(models["rc1"], [models[name] for name in candidates])
+    if winner["name"] != primary["winner"] or primary["activate_blend"] != (winner is not models["rc1"]):
+        raise ValueError("Inconsistent winner")
     meta = json.loads((source / "metadata.json").read_text(encoding="utf-8"))
     meta.pop("blend_v12", None)
-    if primary["activate_blend"] and eligible(
-        primary["checks"], rc["loss"], rc["slices"][-1]["bias"], blend["loss"], blend["slices"][-1]["bias"]
-    ):
-        params = {}
-        for role, cal in chosen["maps"].items():
-            portable = portable_calibration(cal)
-            if isinstance(portable, Isotonic):
-                params[role] = {
-                    "name": "isotonic",
-                    "x": portable.x.tolist(),
-                    "y": portable.y.tolist(),
-                    "gain": portable.gain,
-                }
-            else:
-                params[role] = {"name": "sigmoid", "slope": portable.slope, "intercept": portable.intercept}
-        graphs = {role: f"{role}.onnx#" + sha256((source / f"{role}.onnx").read_bytes()).hexdigest() for role in ROLES}
+    family = "LightGBM"
+    if primary["activate_blend"]:
+        chosen = candidates[winner["name"]]
+        family = chosen["architecture"]
+        graphs = {k: selection["graphs"][k] for k in chosen["maps"]}
         meta["blend_v12"] = {
-            **chosen["choice"],
-            "maps": params,
+            "weights": chosen["weights"],
+            "maps": chosen["maps"],
             "graphs": graphs,
-            "checks": primary["checks"],
-            "lock_sha256": report["lock_sha256"],
+            "checks": winner["checks"],
+            "lock_sha256": locked,
+            "background": selection["background"],
         }
-    meta["release_v12"] = {
-        "primary": "DualONNX" if "blend_v12" in meta else "LightGBM",
-        "metrics": blend if "blend_v12" in meta else rc,
-        "parity": primary["parity"],
-    }
+    meta["release_v12"] = {"primary": family, "metrics": winner, "lock_sha256": locked, "gpu": selection["gpu"]}
     base.save_json(source / "metadata.json", meta)
 
 
 def pack():
     source = ROOT / "ml/artifacts"
     processed = ROOT / "ml/data/processed"
-    if (processed / "policy_v12.json").exists():
-        prepare_v12(source)
+    from ml.src.evaluate_policy_v1_1 import partition
+
+    prepare_v12(source)
     native = Registry(source)
-    with np.load(processed / "serving_samples.npz") as samples:
-        rows = samples["test"][:1000]
+    x, _, _, _, _, val, _ = partition("ieee-cis", holdout=False)
+    rows = x[val[:1000]]
     champion = native.explainers["champion"]
     other, _ = joblib.load(processed / (native.meta["challenger_arm"] + ".joblib"))
     native.explainers["challenger"] = shap.TreeExplainer(
@@ -116,10 +103,12 @@ def pack():
         explainers[role] = state
     target = source / "runtime"
     target.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=processed) as temp:
+    with tempfile.TemporaryDirectory(dir=tempfile.gettempdir()) as temp:
         stage = Path(temp)
         for name in ["metadata.json", "champion.onnx", "challenger.onnx"]:
             shutil.copyfile(source / name, stage / name)
+        if "tabresnet" in native.sessions:
+            shutil.copyfile(source / "tabresnet.onnx", stage / "tabresnet.onnx")
         joblib.dump(calibrators, stage / "calibrator.joblib")
         joblib.dump(explainers, stage / "shap_explainer.joblib", compress=3)
         packed = Registry(stage)
@@ -129,8 +118,18 @@ def pack():
                 packed.calibrators[role].predict(scores), native.calibrators[role].predict(scores), atol=1e-12, rtol=0
             )
             print(role, "1000 calibration and 16 TreeSHAP comparisons passed")
+        np.testing.assert_allclose(packed.primary_scores(rows), native.primary_scores(rows), atol=1e-12, rtol=0)
+        error = max(
+            float(
+                np.max(abs(packed.contributions("champion", r[None, :]) - native.contributions("champion", r[None, :])))
+            )
+            for r in rows[:32]
+        )
+        if not error < 1e-5:
+            raise ValueError("Composite attribution parity failed")
+        print("composite max_abs_diff", error, packed.meta["release_v12"]["primary"], packed.uris["champion"])
         for path in stage.iterdir():
-            path.replace(target / path.name)
+            shutil.copyfile(path, target / path.name)
 
 
 if __name__ == "__main__":

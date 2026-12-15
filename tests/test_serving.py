@@ -99,14 +99,18 @@ def test_registry_and_selective_explanations():
     row = registry.vector(FEATURES, dict.fromkeys(registry.order[5:], 0))
     assert row.dtype == np.float32 and row.tolist() == [[120, 4, 2001, 110, 16, 0, 0, 0, 0, 0, 0, 0]]
     assert registry.single("champion", row) == pytest.approx(0.016230132079695547, abs=1e-7)
-    assert registry.ensemble["w"] == 0.5
-    assert registry.predict("champion", row) == pytest.approx(registry.blend(row, 0.5, registry.maps)[0], abs=1e-12)
+    assert registry.ensemble["weights"] == [0.6, 0.4, 0.0]
+    assert registry.predict("champion", row) == pytest.approx(registry.blend(row, 0.6, registry.maps)[0], abs=1e-12)
     assert registry.predict("challenger", row) == pytest.approx(0.012187127831527006, abs=1e-7)
     shap = registry.explainers["champion"]
     registry.explainers["champion"] = Mock(wraps=shap)
     assert registry.reasons("champion", row, "APPROVE") == []
     registry.explainers["champion"].shap_values.assert_not_called()
-    expected = np.ravel(joblib.load(BUNDLE / "shap_explainer.joblib").shap_values(row))
+    baseline = np.ravel(joblib.load(BUNDLE / "shap_explainer.joblib").shap_values(row))
+    xgb = joblib.load(BUNDLE / "runtime/shap_explainer.joblib")["challenger"]
+    expected = 0.6 * baseline + 0.4 * np.ravel(xgb.shap_values(row))
+    assert np.max(abs(expected - baseline)) > 1e-5
+    np.testing.assert_allclose(registry.contributions("baseline", row), baseline, atol=1e-8, rtol=0)
     for action in ["BLOCK", "REVIEW"]:
         top = registry.reasons("champion", row, action)
         assert [e["feature"] for e in top] == [registry.order[i] for i in np.argsort(-abs(expected))[:3]]

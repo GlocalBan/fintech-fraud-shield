@@ -40,6 +40,45 @@ async def lock_models(session):
     await session.execute(text("SELECT pg_advisory_xact_lock(406, 1)"))
 
 
+def identity(family, uri):
+    return family + "-" + uri.split("#")[1][:16]
+
+
+async def upgrade_rc1(session, registry):
+    # Only the exact, untouched seed pair is eligible. Retired history and
+    # rollback-* identities are durable evidence of a prior operator decision.
+    rows = (await session.scalars(select(ModelVersion).limit(3))).all()
+    by_state = {r.state: r for r in rows}
+    if len(rows) != 2 or set(by_state) != {"CHAMPION", "CHALLENGER"}:
+        return
+    old, shadow = by_state["CHAMPION"], by_state["CHALLENGER"]
+    if any(
+        model.schema_hash != SCHEMA_HASH or model.artifact_uri != uri or model.model_version != identity(family, uri)
+        for model, family, uri in (
+            (old, "LightGBM", registry.baseline_uri),
+            (shadow, "XGBoost", registry.uris["challenger"]),
+        )
+    ):
+        return
+    shadow.state = transition("model-lifecycle", shadow.state, "retire")
+    await session.flush()
+    uri = registry.uris["champion"]
+    version = identity(registry.meta["release_v12"]["primary"], uri)
+    candidate = ModelVersion(
+        model_version=version,
+        state="CANDIDATE",
+        schema_hash=SCHEMA_HASH,
+        artifact_uri=uri,
+        threshold_review=old.threshold_review,
+        threshold_block=old.threshold_block,
+    )
+    session.add(candidate)
+    await session.flush()
+    candidate.state = transition("model-lifecycle", candidate.state, "assign_shadow")
+    await session.flush()
+    await swap(session, registry, version)
+
+
 async def seed(session, registry):
     await lock_models(session)
     if not await session.scalar(select(ModelVersion.model_version).limit(1)):
@@ -47,12 +86,12 @@ async def seed(session, registry):
             uri = registry.uris[role]
             family = registry.meta[role + "_family"]
             if role == "champion" and registry.meta.get("blend_v12"):
-                family = "DualONNX"
+                family = registry.meta["release_v12"]["primary"]
             # Preserve v1.0 diagnostic columns for API compatibility only.
             thresholds = registry.meta["thresholds"][role]
             session.add(
                 ModelVersion(
-                    model_version=family + "-" + uri.split("#")[1][:16],
+                    model_version=identity(family, uri),
                     artifact_uri=uri,
                     state=role.upper(),
                     schema_hash=SCHEMA_HASH,
@@ -60,6 +99,8 @@ async def seed(session, registry):
                     threshold_block=thresholds["threshold_block"],
                 )
             )
+    elif registry.ensemble is not None:
+        await upgrade_rc1(session, registry)
     # Policy v1 enables no hard rules. Templates are inert until explicitly configured.
     for key, priority, action in (("HARD_BLOCK", 0, "BLOCK"), ("FORCE_REVIEW", 1, "REVIEW")):
         await session.execute(
@@ -81,6 +122,8 @@ def artifact(model, registry):
     for role, uri in registry.uris.items():
         if model.artifact_uri == uri:
             return role
+    if model.artifact_uri == registry.baseline_uri:
+        return "baseline"
     raise HTTPException(503)
 
 
@@ -159,7 +202,8 @@ async def swap(session, registry, version, rollback=False):
         raise HTTPException(409)
     if rollback and not new.model_version.startswith("rollback-"):
         raise HTTPException(409)
-    if artifact(new, registry) not in registry.explainers:
+    role = artifact(new, registry)
+    if ("champion" if role == "baseline" else role) not in registry.explainers:
         raise HTTPException(503)
     old.state = transition("model-lifecycle", old.state, "retire")
     await session.flush()

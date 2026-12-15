@@ -2,7 +2,9 @@
 
 Fintech Fraud Shield chấm điểm rủi ro gian lận theo thời gian thực. `POST /v1/scoring` nhận giao dịch và `Idempotency-Key`, trả về `APPROVE`, `REVIEW` hoặc `BLOCK` cùng xác suất đã hiệu chỉnh, phiên bản model và độ trễ. Hệ thống giảm thời gian chờ bằng cách chạy Challenger bất đồng bộ và chỉ tính TreeSHAP khi cần giải thích quyết định.
 
-**WAVE_07 / PR-09 · Ứng viên v1.2.** DualONNX cải thiện bias nhóm từ 500 USD trên IEEE-CIS từ 0,7586 lên 0,7945. Chi phí mô phỏng tăng 518,938 USD so với rc1. [Benchmark tuần tự](docs/03-performance/latency-benchmark-report.md) đạt 18/18 p95 dưới 40 ms. **Chưa duyệt tải đồng thời production** vì toàn bộ mẫu đo ở concurrency 10 và 25 trong lần chạy cuối đều chuyển sang degraded mode. Xem [model card](docs/04-ml-reports/model-card.md).
+**WAVE_07.5 / PR-09.1 · v1.2.0** dùng DualONNX với 60% LightGBM và 40% XGBoost. Trên Holdout IEEE-CIS, loss mô phỏng giảm 1.347,21 USD so với rc1. Tỷ số dự báo so với tỷ lệ gian lận quan sát được ở nhóm từ 500 USD tăng từ 0,7586 lên 0,7955. Nhóm này vẫn bị đánh giá thấp. Xem [model card](docs/04-ml-reports/model-card.md).
+
+[Benchmark cục bộ](docs/03-performance/latency-benchmark-report.md) đạt 18/18 p95 tuần tự dưới 40 ms. Khi ghi WAL trên volume, cả ba mức tải 1, 10 và 25 đều có 0/150 request degraded. Ở 25 request đồng thời, p95 đạt 316,420 ms. Cần đo thêm với thẻ lặp và tải kéo dài trước khi định cỡ production.
 
 ## Kiến trúc và luồng dữ liệu
 
@@ -57,7 +59,7 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 | Serving | FastAPI, Uvicorn, ONNX Runtime, Redis 7 với Lua, PostgreSQL 17, SQLAlchemy async, asyncpg và Alembic. |
 | Streaming và giám sát | Compose có Redpanda, Prometheus và Grafana. Relay và consumer dùng nhóm `stream`. Worker Evidently dùng nhóm `drift` tách khỏi image serving. |
 
-- **Backend image < 400 MB** theo giới hạn 400.000.000 byte. WAVE_04.5 đo được 380.893.134 byte. [Dockerfile.backend](infra/Dockerfile.backend) chạy non-root với UID/GID `10001:10001`.
+- **Backend image < 400 MB** theo giới hạn 400.000.000 byte. WAVE_07.5 đo được 380.964.433 byte. Worker Kafka riêng có kích thước 433.134.071 byte. [Dockerfile.backend](infra/Dockerfile.backend) chạy non-root với UID/GID `10001:10001`.
 - [Compose release](infra/docker-compose.release.yml) chạy độc lập với root filesystem read-only, bỏ Linux capabilities, 0 bind-mount và 0 cổng PostgreSQL/Redis trên host. Dữ liệu trên `tmpfs` mất khi dừng container. Cần thiết kế lưu trữ bền vững trước khi dùng cho production.
 - Giữ dữ liệu thô, artifact, secret, trạng thái agent và đường dẫn tuyệt đối của máy cá nhân ngoài Git. Kiểm tra [.gitignore](.gitignore), `git status -s` và `git ls-files` trước khi commit.
 
@@ -101,6 +103,7 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 | WAVE_06 / PR-08 | Stage 5 PASS | Khóa calibrator trên Validation, kiểm tra bias theo số tiền, Card Precision@100 và guardrails. Stage 6 PERF_HOLD tại PR-08. |
 | WAVE_06.5 / PR-08.1 | Stage 6 PASS cục bộ | Giảm từ 5 xuống 4 câu SQL khi cache nóng. Giữ đồng bộ WAL cho cả hai transaction. |
 | WAVE_07 / PR-09 | Ứng viên v1.2 | DualONNX, Redis circuit breaker, Disk-WAL, 4 kịch bản hành vi và [drift replay](docs/04-ml-reports/drift-report.md). |
+| WAVE_07.5 / PR-09.1 | v1.2.0 | So sánh Dual/Tri với TabResNet GPU, hiệu chỉnh 1D/2D, TreeSHAP tổng hợp, nâng cấp registry và phục hồi Redis. Disk-WAL đủ 510 projection và 510 shadow. |
 
 ## Cài đặt và kiểm thử
 
@@ -133,9 +136,15 @@ uv run --locked --all-groups python -m ml.src.export_onnx
 uv run --locked --all-groups python -m ml.src.evaluate_policy_v1_1 lock
 $digest = (Get-FileHash ml/data/processed/policy_v11.lock.joblib -Algorithm SHA256).Hash.ToLowerInvariant()
 uv run --locked --all-groups python -m ml.src.evaluate_policy_v1_1 score $digest
-# Với thí nghiệm v1.2 mới, giữ nguyên lock và trọng số v1.1.
+# Cần policy_v12.lock.joblib của PR-09 cùng bộ trọng số v1.1.
+# Trên clone mới, tái tạo riêng bước lock Validation từ mã PR-09 đã kiểm tra.
+if (-not (Test-Path -LiteralPath ml/data/processed/policy_v12.lock.joblib)) {
+    git show e103559:ml/src/evaluate_v1_2.py | uv run --locked --all-groups python - lock
+}
+# Chỉ thực hiện trên thí nghiệm mới có GPU CUDA. Không chạy lại bước score đã ghi nhận.
+uv run --locked --all-groups python -m ml.src.train_tabresnet_gpu
 uv run --locked --all-groups python -m ml.src.evaluate_v1_2 lock
-$digest12 = (Get-FileHash ml/data/processed/policy_v12.lock.joblib -Algorithm SHA256).Hash.ToLowerInvariant()
+$digest12 = (Get-FileHash ml/data/processed/ceiling.lock.json -Algorithm SHA256).Hash.ToLowerInvariant()
 uv run --locked --all-groups python -m ml.src.evaluate_v1_2 score $digest12
 uv run --locked --all-groups python -m ml.src.pack_serving
 uv run --locked --all-groups python -m ml.src.drift_monitor --replay
@@ -234,11 +243,13 @@ uv run --locked --all-groups pytest -v tests/test_stream_replay.py --tb=short
 docker compose -f infra/docker-compose.yml --profile core --profile mlops --profile full down
 ```
 
-Xem [CHANGELOG.md](CHANGELOG.md) để biết thứ tự migration và các thay đổi khi nâng cấp. Migration `0003_outbox_publish` đặt `published = false` cho cả bản ghi cũ đã projected. Việc seed ngưỡng mới giữ nguyên các hàng model đã tồn tại.
+Xem [CHANGELOG.md](CHANGELOG.md) để biết thứ tự migration và các thay đổi khi nâng cấp. Migration `0003_outbox_publish` đặt `published = false` cho cả bản ghi cũ đã projected. Xem điều kiện nâng cấp registry bên dưới trước khi đổi image.
 
 ## Vận hành v1.2
 
-- Mỗi component có calibrator riêng. DualONNX kết hợp hai xác suất theo trọng số 0,5/0,5. TreeSHAP giải thích phần LightGBM khi REVIEW hoặc BLOCK. XGBoost shadow vẫn chạy riêng. Cần đăng ký identity DualONNX mới trên DB đã có model trước khi chuyển traffic. Giữ bundle và registry cũ đồng bộ để rollback.
-- `FRAUD_REDIS_TIMEOUT_MS` mặc định 15 ms. Mạch mở sau 3 lỗi liên tiếp, cho một probe sau 10 giây. Khi mất velocity, API dùng giá trị trung tính, trả `X-Fraud-Degraded-Mode: true` và giữ `projected=false`. Giao dịch từ 200 USD thiếu velocity được xử lý tối thiểu ở mức REVIEW. Nếu chỉ ghi Redis thất bại sau commit, API giữ quyết định gốc. Request cùng thẻ hoặc thiết bị sau phục hồi có thể sửa projection còn thiếu.
+- DualONNX áp dụng isotonic cho LightGBM và sigmoid cho XGBoost, cùng fit với trọng số căn bậc hai của số tiền. Với REVIEW và BLOCK, hệ thống cộng đóng góp TreeSHAP theo trọng số 0,6 và 0,4 rồi chọn ba feature có trị tuyệt đối lớn nhất. XGBoost shadow vẫn chạy độc lập sau commit trên DB mới.
+- Startup khóa registry bằng `pg_advisory_xact_lock(406, 1)`. Chỉ cặp seed rc1 nguyên trạng với đúng URI, schema và version mới được tự động nâng cấp. Khi đó LightGBM cũ trở thành Challenger có version `rollback-*` và được chấm shadow. Dùng version này tại `POST /v1/models/{version}/rollback`. Khởi động lại giữ quyết định của admin. Với DB đã chạy bản DualONNX thử nghiệm PR-09 hoặc lịch sử khác, kiểm tra registry và bundle tương ứng trước khi chuyển traffic. Startup không tự thay thế những identity đó.
+- Pool API mặc định `FRAUD_DB_POOL_SIZE=20`, `FRAUD_DB_MAX_OVERFLOW=20` trên mỗi process. Tính tổng ngân sách kết nối của các replica và worker. Redis dùng `FRAUD_REDIS_MAX_CONNECTIONS=64` và vòng lặp I/O riêng.
+- `FRAUD_REDIS_CONNECT_TIMEOUT_MS=25`, `FRAUD_REDIS_OP_TIMEOUT_MS=50`, `FRAUD_FAILURE_THRESHOLD=5`, `FRAUD_RECOVERY_TIMEOUT_SEC=5`. Khi mất velocity, API dùng giá trị trung tính, trả `X-Fraud-Degraded-Mode: true` và giữ `projected=false`. Giao dịch từ 200 USD thiếu velocity được xử lý tối thiểu ở mức REVIEW. Nếu chỉ ghi Redis thất bại sau commit, API giữ quyết định gốc. Request cùng thẻ hoặc thiết bị sau phục hồi có thể sửa projection còn thiếu.
 - Các ngưỡng phòng vệ bổ sung là giả định vận hành cần kiểm tra với năng lực review. Giao dịch tối đa 6,66 USD có ít nhất 5 giao dịch trước trong giờ và tổng gồm giao dịch hiện tại từ 30 USD, hoặc có ít nhất 10 giao dịch trước trong giờ, được nâng tối thiểu lên REVIEW. Thẻ không có lịch sử 24 giờ với số tiền từ 1.500 USD cũng áp dụng mức sàn này. Rule BLOCK vẫn được giữ.
 - `python -m ml.src.drift_monitor --replay` dùng dự đoán đã khóa cho 4 cửa sổ thực. Lệnh không có `--replay` đo dữ liệu sink và ghi `live-drift-report.md` riêng.

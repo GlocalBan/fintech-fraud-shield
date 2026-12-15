@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from shared.feature_spec import ROOT
@@ -12,9 +12,21 @@ class Settings(BaseSettings):
     require_admin_token: bool = False
     admin_token: SecretStr | None = None
     database_url: SecretStr | None = None
-    redis_timeout_ms: int = Field(default=15, gt=0, le=10000)
+    db_pool_size: int = Field(default=20, gt=0)
+    db_max_overflow: int = Field(default=20, ge=0)
+    redis_max_connections: int = Field(default=64, ge=64)
+    redis_connect_timeout_ms: int = Field(default=25, gt=0, le=10000)
+    redis_op_timeout_ms: int = Field(default=50, gt=0, le=10000)
+    failure_threshold: int = Field(default=5, gt=0)
+    recovery_timeout_sec: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
     model_artifacts_dir: Path = Field(default=ROOT / "ml/artifacts", validation_alias="MODEL_ARTIFACTS_DIR")
+
+    @model_validator(mode="after")
+    def pool_budget(self):
+        if self.db_pool_size + self.db_max_overflow >= 100:
+            raise ValueError("Reserve PostgreSQL connections for workers and operators")
+        return self
 
     def validate_release(self) -> None:
         if not self.require_admin_token:
