@@ -37,3 +37,46 @@ def test_drift_under_hold():
             compare(meta, x, bad, scores, scores)
     with pytest.raises(ValueError):
         compare({**meta, "schema_hash": "0" * 64}, x, x, scores, scores)
+
+
+@pytest.mark.parametrize("holdout", [False, True])
+def test_amount_identity(holdout):
+    from ml.src.drift_monitor import amount_metrics
+
+    if holdout:
+        with np.load(ROOT / "ml/data/processed/serving_samples.npz") as f:
+            x = f["test"][:, 0]
+        assert len(x) == 88581 and x.dtype == np.float32
+    else:
+        x = np.full(100, 100.0, dtype=np.float32)
+    psi, p = amount_metrics(x, x.astype(np.float64))
+    print(f"identity n={len(x)} PSI={psi} p={p}")
+    assert abs(psi) <= 1e-12
+    assert p == 1.0
+
+
+@pytest.mark.parametrize("bad", ["monetary_unit", "feature_order", "schema_hash", "dtype", "sha256", "cents"])
+def test_reference_guard(tmp_path, bad):
+    from ml.src.reference import load_reference, write_reference
+
+    x = np.ones((10, 12), dtype=np.float32)
+    write_reference(tmp_path, x)
+    ref = load_reference(tmp_path)
+    assert ref.dtype == np.float64
+    np.testing.assert_array_equal(x, ref)
+    path = tmp_path / "reference_manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if bad == "cents":
+        ref[:, 0] *= 100
+        np.savez(tmp_path / "serving_samples.npz", test=ref)
+    else:
+        manifest[bad] = {
+            "monetary_unit": "cents",
+            "feature_order": manifest["feature_order"][::-1],
+            "schema_hash": "0" * 64,
+            "dtype": "float32",
+            "sha256": "0" * 64,
+        }[bad]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="reference"):
+        load_reference(tmp_path)

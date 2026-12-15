@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- PR-07.1 adds migration `0005_outbox_lease_and_sink_index`. Stop older relays before upgrading. Claim leases expire and publication confirmation is fenced. The latest event query uses a descending composite index.
+- Build the separate streaming worker image and supply a strong `FRAUD_ADMIN_TOKEN` before rendering release Compose. Release startup rejects missing, short or placeholder tokens.
+- Drift uses a checksummed float64 USD reference under `ml/artifacts/`. The ONNX sample file under `ml/data/processed/` stays float32. Use the standalone ASGI latency gate separately from the functional pytest suite.
+
 - PR-07 adds an at-least-once Redpanda relay, an independent duplicate-safe sink and timestamped delayed labels. Run Alembic through `0004_stream_sink_and_drift` before scoring. Existing predictions have no scoring-time vector.
 - Stream and drift workers use separate dependency groups. Evidently 0.7.23 requires pandas 2.x here. Score drift stays informational under HOLD.
 - PostgreSQL and Redis now use internal service names only. Compose checks health for the database, cache, broker and backend. See the README for updated migration and startup commands.

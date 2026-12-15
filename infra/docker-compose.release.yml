@@ -3,7 +3,30 @@ x-release: &release
   read_only: true
   cap_drop: [ALL]
   security_opt: ['no-new-privileges:true']
+x-worker: &worker
+  <<: *release
+  image: ${FRAUD_WORKER_IMAGE:-fintech-fraud-shield/worker:local}
+  build:
+    context: ..
+    dockerfile: infra/Dockerfile.worker
+  user: '10001:10001'
+  tmpfs: [/tmp]
+  mem_limit: 256m
+  restart: on-failure
+  environment:
+    FRAUD_DATABASE_URL: ${FRAUD_DATABASE_URL:?Set FRAUD_DATABASE_URL}
+    FRAUD_KAFKA_BOOTSTRAP: redpanda:9092
+  depends_on:
+    backend: {condition: service_healthy}
+    redpanda: {condition: service_healthy}
+
 services:
+  outbox-relay:
+    <<: *worker
+    command: [python, -m, backend.app.workers.outbox_relay]
+  stream-consumer:
+    <<: *worker
+    command: [python, -m, backend.app.workers.stream_consumer]
   postgres:
     <<: *release
     extends:
@@ -34,6 +57,9 @@ services:
     extends:
       file: docker-compose.yml
       service: backend
+    environment:
+      FRAUD_REQUIRE_ADMIN_TOKEN: "true"
+      FRAUD_ADMIN_TOKEN: ${FRAUD_ADMIN_TOKEN:?Set FRAUD_ADMIN_TOKEN}
     profiles: !reset []
     user: '10001:10001'
     volumes: !reset []

@@ -5,10 +5,10 @@ import json
 import secrets
 import time
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
-import numpy as np
 import pytest
 import pytest_asyncio
 import yaml
@@ -46,6 +46,12 @@ def check(response, method, path, status):
 
 @pytest.fixture(scope="module")
 def stack(compose_stack):
+    with scoring_stack(compose_stack) as settings:
+        yield settings
+
+
+@contextmanager
+def scoring_stack(compose_stack):
     secret = secrets.token_urlsafe(24)
     services = {
         "postgres": (
@@ -331,7 +337,8 @@ async def test_model_lifecycle(live):
 
 
 @pytest.mark.asyncio
-async def test_conformance_and_latency(live):
+async def test_scoring_conformance(live):
+    """Functional smoke. Run scripts/benchmark_latency.py for the p95 gate."""
     client, state = live
     check(await client.post("/v1/scoring", json=body("test")), "post", "/v1/scoring", 400)
     for bad in ("NaN", "Infinity", -1, 1.001, True):
@@ -346,15 +353,9 @@ async def test_conformance_and_latency(live):
     assert rules[0]["rule_id"] == "HARD_BLOCK"
     check(await client.put("/v1/rules/wrong", json=rules[0]), "put", "/v1/rules/{rule_id}", 422)
     for action, amount in [("APPROVE", 120), ("REVIEW", 200), ("BLOCK", 300)]:
-        elapsed = []
         for i in range(33):
-            start = time.perf_counter_ns()
             response = await post(client, f"{action}-{i}", amount)
-            delay = (time.perf_counter_ns() - start) / 1e6
             assert check(response, "post", "/v1/scoring", 200)["decision"] == action
-            if i >= 3:
-                elapsed.append(delay)
-        print(f"{action} ASGI n=30 p95_ms={np.percentile(elapsed, 95):.3f}")
     assert len(check(await client.get("/v1/cases?limit=10"), "get", "/v1/cases", 200)["items"]) == 10
     assert (await counts(state))[:4] == (99, 99, 66, 99)
 

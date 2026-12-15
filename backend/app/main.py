@@ -24,6 +24,7 @@ logger = logging.getLogger("fraud.serving")
 async def lifespan(app: FastAPI):
     state = app.state
     settings = state.settings
+    settings.validate_release()
     state.error = "DEPENDENCY_UNAVAILABLE"
     redis = db = shadow = None
     try:

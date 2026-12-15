@@ -24,7 +24,9 @@ Delta missing is current minus reference in percentage points. Missing includes 
 
 ## Monetary drift
 
-PSI on log1p(amount) = **1.6609** using reference deciles (ties merged, probability floor 1e-6). Evidently ValueDrift KS p-value = 0.023158.
+The USD reference passed SHA-256, schema, order and dtype checks. Both samples use float64 before log1p.
+
+PSI on log1p(amount) = **1.7040** using reference deciles (ties merged, probability floor 1e-6). Evidently ValueDrift KS p-value = 0.024077.
 
 ## Score drift - informational only
 

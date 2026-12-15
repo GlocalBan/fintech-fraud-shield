@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import ConsumedScoringEvent
-from backend.app.workers import TOPIC, database
+from backend.app.workers import TOPIC, database, run_worker
 from shared.feature_spec import SCHEMA_HASH
 
 
@@ -51,10 +51,14 @@ def subscriber(bootstrap: str, group: str = "scored-sink-v1"):
     )
 
 
-async def main() -> None:
+async def main(once: bool) -> None:
     db = database()
     try:
         async with subscriber(os.environ["FRAUD_KAFKA_BOOTSTRAP"]) as consumer:
+            if once:
+                async with asyncio.timeout(30):
+                    await consume_one(db, consumer)
+                return
             while True:
                 await consume_one(db, consumer)
     finally:
@@ -62,4 +66,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    run_worker(main)

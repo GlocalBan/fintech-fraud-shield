@@ -131,6 +131,41 @@ def test_live_migrations_and_constraints(postgres_url):
 
     command.upgrade(config, "head")
     assert asyncio.run(tables()) == TABLES
+
+    async def check_indexes(expected):
+        db = Database(postgres_url)
+        try:
+            async with db.transaction() as s:
+                index = "ix_consumed_scoring_events_consumed_at_event_id_desc"
+                assert (await s.scalar(text("SELECT to_regclass(:name) IS NOT NULL"), {"name": index})) is expected
+                if expected:
+                    await s.execute(
+                        text("""
+                        INSERT INTO consumed_scoring_events(event_id,transaction_id,payload)
+                        SELECT gen_random_uuid(),gen_random_uuid(),'{}' FROM generate_series(1,50000)
+                    """)
+                    )
+                    await s.execute(text("ANALYZE consumed_scoring_events"))
+                    plan = (
+                        (
+                            await s.execute(
+                                text("""EXPLAIN SELECT payload FROM consumed_scoring_events
+                        ORDER BY consumed_at DESC,event_id DESC LIMIT 10000""")
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    print(plan)
+                    assert any("Index Scan using " + index in line for line in plan)
+        finally:
+            await db.dispose()
+
+    asyncio.run(check_indexes(True))
+    command.downgrade(config, "0004_stream_sink_and_drift")
+    asyncio.run(check_indexes(False))
+    command.upgrade(config, "head")
+    command.check(config)
     command.downgrade(config, "0003_outbox_publish")
     assert asyncio.run(tables()) == TABLES - {"consumed_scoring_events"}
     command.upgrade(config, "0004_stream_sink_and_drift")
@@ -281,6 +316,95 @@ def test_relay_and_sink(postgres_url):
             assert row == (ids[0], ids[0], None, None)
         assert await flags() == [(False, True), (True, True)]
         print("ACK failure retried, locked row skipped, 20 concurrent deliveries -> 1 sink row")
+
+    async def run():
+        db = Database(postgres_url)
+        try:
+            await exercise(db)
+        finally:
+            await db.dispose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.postgres
+def test_relay_leases(postgres_url):
+    from time import perf_counter
+    from unittest.mock import AsyncMock
+
+    from backend.app.workers import outbox_relay as relay
+
+    config = Config(str(ROOT / "backend/alembic.ini"))
+    config.attributes["database_url"] = postgres_url
+    command.upgrade(config, "head")
+
+    async def exercise(db):
+        async with db.transaction() as s:
+            await s.execute(
+                text("""
+                WITH tx AS (
+                 INSERT INTO transactions (id,external_tx_id,idempotency_key,card_uid,amount,tx_timestamp)
+                 SELECT gen_random_uuid(), i::text, i::text,'card',10,now() FROM generate_series(1,10) i RETURNING id
+                )
+                INSERT INTO scoring_outbox(transaction_id, request_hash, payload)
+                SELECT id,repeat('a',64),jsonb_build_object('transaction_id',id) FROM tx
+            """)
+            )
+
+        started = asyncio.Event()
+        ids = []
+
+        async def broker(topic, key, value):
+            ids.append(json.loads(value)["event_id"])
+            if len(ids) == 1:
+                started.set()
+                await asyncio.sleep(0.4)
+            if len(ids) == 6:
+                raise TimeoutError("failed sixth ACK")
+
+        async def publish():
+            with pytest.raises(TimeoutError, match="sixth"):
+                await relay.relay_batch(db, AsyncMock(send_and_wait=broker), 10)
+
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(publish())
+            await asyncio.wait_for(started.wait(), 5)
+            start = perf_counter()
+            async with db.transaction() as s:
+                await s.execute(
+                    text("UPDATE scoring_outbox SET projected=true WHERE transaction_id=:id"), {"id": ids[0]}
+                )
+            elapsed = (perf_counter() - start) * 1000
+            print(f"competing transaction {elapsed:.3f} ms during 400ms ACK")
+            assert elapsed < 50 and not task.done()
+            assert await relay.relay_batch(db, AsyncMock(), 10) == 0
+
+        async with db.session() as s:
+            rows = (await s.execute(text("SELECT * FROM scoring_outbox ORDER BY created_at,transaction_id"))).all()
+            assert len(rows) == 10
+            assert [str(r.transaction_id) for r in rows if r.published] == ids[:5]
+            assert all((r.published_at is not None) == r.published for r in rows)
+            assert all(r.lease_token is None and r.lease_until is None for r in rows)
+            assert [r.projected for r in rows] == [True] + [False] * 9
+
+        old, pending = await relay.claim(db, 10, 60)
+        assert len(pending) == 5
+        async with db.transaction() as s:
+            await s.execute(text("UPDATE scoring_outbox SET lease_until=now()-interval '1 second' WHERE NOT published"))
+        new, reclaimed = await relay.claim(db, 10, 60)
+        assert new != old and reclaimed == pending
+        keys = [row[0] for row in pending]
+        assert await relay.finish(db, old, keys[:2], keys[2:]) == 0
+        async with db.session() as s:
+            assert (
+                await s.scalar(
+                    text("SELECT count(*) FROM scoring_outbox WHERE lease_token=:new AND NOT published"), {"new": new}
+                )
+                == 5
+            )
+        assert await relay.finish(db, new, [], keys) == 0
+        assert await relay.relay_batch(db, AsyncMock(), 10) == 5
+        print("ACK 5/10, released 5, zombie overwrites=0, retry=5")
 
     async def run():
         db = Database(postgres_url)

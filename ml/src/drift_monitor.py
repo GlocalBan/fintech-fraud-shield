@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from backend.app.db.models import ConsumedScoringEvent, FraudPrediction
 from backend.app.workers import database
+from ml.src.reference import load_reference
 from shared.feature_spec import ROOT, SCHEMA_HASH, load_feature_spec
 
 
@@ -22,6 +23,7 @@ def amount_metrics(reference, current):
     from evidently.metrics import ValueDrift  # type: ignore[import-untyped]
 
     def normalized(values):
+        values = np.asarray(values, dtype=np.float64)
         valid = values[np.isfinite(values)]
         if not valid.size or (valid < 0).any():
             raise ValueError("Invalid amount distribution")
@@ -51,6 +53,10 @@ def amount_metrics(reference, current):
 
 
 def compare(meta, reference, current, ref_scores, scores):
+    reference = np.asarray(reference, dtype=np.float64)
+    current = np.asarray(current, dtype=np.float64)
+    ref_scores = np.asarray(ref_scores, dtype=np.float64)
+    scores = np.asarray(scores, dtype=np.float64)
     spec = load_feature_spec(meta["schema_hash"])
     order = spec.contract["x-model-feature-order"]
     if order != meta["feature_order"]:
@@ -128,6 +134,8 @@ def render(result, source):
             "",
             "## Monetary drift",
             "",
+            "The USD reference passed SHA-256, schema, order and dtype checks. Both samples use float64 before log1p.",
+            "",
             (
                 f"PSI on log1p(amount) = **{result['amount_psi']:.4f}** using reference deciles "
                 "(ties merged, probability floor 1e-6). "
@@ -170,9 +178,10 @@ async def run(db, path: Path, source="Latest consumed window"):
     arm = meta["champion_family"] + "-" + registry.uris["champion"].split("#")[1][:16]
     if any(event["model_version"] != arm for event, _ in rows):
         raise ValueError("Window requires a matching single-model baseline")
-    with np.load(ROOT / "ml/data/processed/serving_samples.npz") as samples:
-        reference = samples["test"]
-    raw = registry.sessions["champion"].run(None, {"features": reference})[0][:, 1].astype(float)
+    reference = load_reference(bundle)
+    raw = (
+        registry.sessions["champion"].run(None, {"features": reference.astype(np.float32)})[0][:, 1].astype(np.float64)
+    )
     result = compare(
         meta,
         reference,

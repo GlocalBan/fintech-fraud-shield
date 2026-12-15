@@ -1,6 +1,7 @@
 """Render both Compose models without starting containers or reading project env files."""
 import json
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -13,11 +14,14 @@ BASE = ["-f", "infra/docker-compose.yml", *PROFILES]
 RELEASE = ["-f", "infra/docker-compose.release.yml"]
 LIMITS = {"postgres": 512, "redis": 512, "backend": 1024, "frontend": 1024,
           "mlflow": 768, "redpanda": 1024, "prometheus": 384, "grafana": 384}
+WORKERS = {"outbox-relay": 256, "stream-consumer": 256}
 BY_PROFILE = {"core": 3072, "mlops": 768, "full": 1792}
 
 
 def compose(args, output):
-    env = {**os.environ, "COMPOSE_DISABLE_ENV_FILE": "1", "FRAUD_POSTGRES_PASSWORD": ""}
+    env = {**os.environ, "COMPOSE_DISABLE_ENV_FILE": "1", "FRAUD_POSTGRES_PASSWORD": "",
+           "FRAUD_DATABASE_URL": "postgresql+asyncpg://postgres/fraud",
+           "FRAUD_ADMIN_TOKEN": secrets.token_hex(24)}
     process = subprocess.Popen(
         ["docker", "compose", *args, "config", *output],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
@@ -43,10 +47,27 @@ def require(condition, reason):
 
 def main():
     compose(BASE, ["--quiet"])
+    missing = subprocess.run(
+        ["docker", "compose", *RELEASE, "config", "--quiet"], cwd=ROOT, encoding="utf-8",
+        env={**os.environ, "COMPOSE_DISABLE_ENV_FILE":"1", "FRAUD_ADMIN_TOKEN":"",
+             "FRAUD_DATABASE_URL":"postgresql+asyncpg://postgres/fraud"},
+        timeout=COMMAND_TIMEOUT_SEC, capture_output=True, check=False,
+    )
+    require(missing.returncode != 0 and "FRAUD_ADMIN_TOKEN" in missing.stderr,
+            "Release must reject an empty FRAUD_ADMIN_TOKEN")
     compose(RELEASE, ["--quiet"])
     dev = json.loads(compose(BASE, ["--format", "json"]))["services"]
     release = json.loads(compose(RELEASE, ["--format", "json"]))["services"]
-    require(dev.keys() == release.keys() == LIMITS.keys(), "Missing or unexpected Compose service")
+    limits=LIMITS | WORKERS
+    require(dev.keys() == LIMITS.keys() and release.keys()==limits.keys(),"Missing or unexpected Compose service")
+    auth=release["backend"]["environment"]
+    require(auth.get("FRAUD_REQUIRE_ADMIN_TOKEN")=="true" and len(auth.get("FRAUD_ADMIN_TOKEN") or "")>=16,
+            "Release backend must enforce admin credentials")
+    for name in WORKERS:
+        worker=release[name]
+        require(worker["user"]=="10001:10001" and worker["build"]["dockerfile"]=="infra/Dockerfile.worker"
+                and worker["command"]==["python","-m","backend.app.workers."+name.replace("-","_")],
+                f"{name}: incorrect worker runtime")
     require({name: int(service["mem_limit"]) for name, service in dev.items()}
             == {name: limit * MIB for name, limit in LIMITS.items()}, "Incorrect development memory limits")
     totals = {profile: sum(LIMITS[name] for name, s in dev.items() if profile in s["profiles"]) for profile in BY_PROFILE}
@@ -68,7 +89,7 @@ def main():
             require(all(v["type"] == "volume" and v.get("source") for v in service.get("volumes", [])),
                     "Only named volumes allowed")
     for name, service in release.items():
-        require(int(service["mem_limit"]) == LIMITS[name] * MIB, f"{name}: incorrect release memory limit")
+        require(int(service["mem_limit"]) == limits[name] * MIB, f"{name}: incorrect release memory limit")
         require(not service.get("volumes"), f"{name}: release service mount was not reset")
         require(service["read_only"] and service["user"].split(":")[0].isdigit()
                 and int(service["user"].split(":")[0]) > 0 and service["tmpfs"]

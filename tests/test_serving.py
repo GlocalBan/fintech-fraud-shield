@@ -29,10 +29,25 @@ BODY = {
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("token", [None, " " * 24, "short", "changeme", "changemechangeme"])
+async def test_strict_startup(monkeypatch, token):
+    monkeypatch.setenv("FRAUD_REQUIRE_ADMIN_TOKEN", "true")
+    if token is None:
+        monkeypatch.delenv("FRAUD_ADMIN_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("FRAUD_ADMIN_TOKEN", token)
+    app = create_app()
+    with pytest.raises(RuntimeError, match="FRAUD_ADMIN_TOKEN"):
+        async with app.router.lifespan_context(app):
+            pytest.fail("accepted invalid release token")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["promote", "rollback"])
 async def test_admin_token(monkeypatch, event):
     token = secrets.token_hex(24)
     monkeypatch.setenv("FRAUD_ADMIN_TOKEN", token)
+    monkeypatch.setenv("FRAUD_REQUIRE_ADMIN_TOKEN", "true")
     app = create_app()
     app.state.error = None
     app.state.db = MagicMock()
@@ -50,6 +65,7 @@ async def test_admin_token(monkeypatch, event):
         swap.assert_awaited_once()
         assert swap.await_args.kwargs["rollback"] == (event == "rollback")
         monkeypatch.delenv("FRAUD_ADMIN_TOKEN")
+        monkeypatch.delenv("FRAUD_REQUIRE_ADMIN_TOKEN")
         app.state.settings = Settings()
         assert (await client.post(url)).status_code == 200
 

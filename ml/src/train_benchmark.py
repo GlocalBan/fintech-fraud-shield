@@ -19,6 +19,7 @@ from sklearn.preprocessing import StandardScaler  # type: ignore[import-untyped]
 
 from ml.src.calibrate_and_policy import calibrate, cost, optimize, reliability
 from ml.src.offline_feature_store import compute_parquet
+from ml.src.reference import write_reference
 from shared.feature_spec import ROOT, load_feature_spec
 
 ML = ROOT / "ml"
@@ -394,6 +395,7 @@ def main():
             test = parts[-1]
             labels = y[test]
             np.savez(DATA / "serving_samples.npz", test=x[test], background=x[parts[0][:32]])
+            write_reference(ML / "artifacts", x[test])
             encoders = mapping
             arms = ["Logistic", *ELIGIBLE, "AE-LightGBM"]
         else:

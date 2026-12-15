@@ -1,4 +1,4 @@
-# Learned patterns · WAVE_03 to WAVE_05
+# Learned patterns · WAVE_03 to WAVE_05.5
 
 ## [LEARNED_PATTERN: Cost-Matrix-Dominance-Hold]
 
@@ -21,3 +21,17 @@ The [live drill](../../tests/test_stream_replay.py) injects lost acknowledgement
 Use the [drift report](../04-ml-reports/drift-report.md) to inspect schema and missingness, card/device velocity, and reference-decile PSI on log1p(amount). Evidently supplies the monetary KS p-value. SciPy supplies descriptive KS distances. Repeated entities and a small synthetic sample limit inference. Score drift is informational only while HOLD is active. No metric promotes a model or alters thresholds.
 
 The worker reads up to 10,000 latest sink events joined to local prediction snapshots. It rejects missing pre-migration vectors, mismatched schemas and model windows that do not match the packed Champion. Supply an appropriate baseline before monitoring another version. Keep `observed_label` and `label_observed_at` null until the v1.1 outcome is observed. Never treat a pending label as a negative.
+
+## [LEARNED_PATTERN: Claim-Lease-Ack-No-Network-In-DB-Tx]
+
+Holding an outbox lock through a delayed ACK also blocks the Redis projection update on the same row. Claim an ordered batch with SKIP LOCKED, commit a unique token and expiry, then return the connection before publishing. Confirm only the ACKed prefix and immediately release the remainder. Both updates require the original token. A newer claimant fences a stalled worker. A crash before confirmation can still duplicate Kafka records, so retain atomic consumer deduplication.
+
+The [lease drill](../../tests/test_db_schema_and_migrations.py) times an actual concurrent UPDATE during a 400 ms delay, interrupts send six of ten, then reclaims expired leases and checks both stale updates.
+
+## [LEARNED_PATTERN: Container-Parity-Worker-Isolation]
+
+A development environment with all dependency groups can hide missing runtime imports. Build the streaming image with serving and stream dependencies and execute both entrypoints in their own non-root, read-only containers. Keep Evidently in the separate drift environment. Release startup requires an admin token. Validate the rendered configuration with synthetic credentials and test a missing token separately.
+
+## [LEARNED_PATTERN: Float64-Drift-Identity-Invariant]
+
+Rounding log1p with different precisions can separate identical amounts across quantile boundaries. Verify the reference checksum, unit, feature order, schema and dtype before measurement. Normalize both inputs to float64 before transforming them. Convert only the ONNX input to float32. The [identity tests](../../tests/test_drift_monitor.py) require PSI within 1e-12 of zero and an exact KS p-value of 1 for a constant sample and the full holdout. A checksum detects mismatched bytes. Keep the manifest under the same trusted artifact controls as the model.
