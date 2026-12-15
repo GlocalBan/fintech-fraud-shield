@@ -126,6 +126,7 @@ async def predict(session, state, tx, fingerprint, started):
         calibrated_prob=prob,
         decision=action,
         latency_ms=result["latency_ms"],
+        feature_vector=row[0].tolist(),
         top_reasons=reasons,
     )
     writes = [prediction.cte("prediction")]

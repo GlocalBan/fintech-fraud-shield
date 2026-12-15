@@ -80,6 +80,7 @@ class FraudPrediction(Base):
     transaction_id: Mapped[UUID] = mapped_column(ForeignKey("transactions.id"), primary_key=True)
     model_version: Mapped[str] = mapped_column(ForeignKey("model_versions.model_version"))
     calibrated_prob: Mapped[float]
+    feature_vector: Mapped[list[float] | None] = mapped_column(JSONB)
     top_reasons: Mapped[list[dict[str, object]]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     decision: Mapped[str] = mapped_column(String(8))
     latency_ms: Mapped[float]
@@ -121,6 +122,20 @@ class DriftReport(Base):
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     metrics: Mapped[dict[str, object]] = mapped_column(JSONB)
+
+
+class ConsumedScoringEvent(Base):
+    __tablename__ = "consumed_scoring_events"
+    __table_args__ = (
+        CheckConstraint("(observed_label IS NULL) = (label_observed_at IS NULL)", name="ck_label_timestamp"),
+    )
+
+    event_id: Mapped[UUID] = mapped_column(primary_key=True)
+    transaction_id: Mapped[UUID] = mapped_column(unique=True)
+    payload: Mapped[dict[str, object]] = mapped_column(JSONB)
+    consumed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    observed_label: Mapped[bool | None]
+    label_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ScoringOutbox(Base):

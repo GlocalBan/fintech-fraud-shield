@@ -64,7 +64,7 @@ def _compose_stack(services, *, variables=None):
         **(variables or {}),
     }
     config = {
-        key: {**service, "ports": [{"target": port, "host_ip": "127.0.0.1"}]}
+        key: {"ports": [{"target": port, "host_ip": "127.0.0.1"}], **service}
         for key, (port, service) in services.items()
     }
     document = json.dumps({"services": config, "volumes": {"data": {}}})

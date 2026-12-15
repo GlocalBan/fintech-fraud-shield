@@ -2,7 +2,7 @@
 
 Fintech Fraud Shield chấm điểm rủi ro gian lận theo thời gian thực. `POST /v1/scoring` nhận giao dịch và `Idempotency-Key`, trả về `APPROVE`, `REVIEW` hoặc `BLOCK` cùng xác suất đã hiệu chỉnh, phiên bản model và độ trễ. Hệ thống giảm thời gian chờ bằng cách chạy Challenger bất đồng bộ và chỉ tính TreeSHAP khi cần giải thích quyết định.
 
-**Trạng thái hiện tại — WAVE_04.5 / PR-06.1.** Backend và hai model đã qua kiểm thử tích hợp cục bộ. **Chưa phê duyệt promotion lên production.** Trên tập test IEEE-CIS, LightGBM có PR-AUC cao hơn Logistic Regression nhưng chi phí theo policy cũng cao hơn 26.593,50 USD. Xem [model card](docs/04-ml-reports/model-card.md) trước khi chọn ngưỡng hoặc triển khai.
+**Trạng thái hiện tại — WAVE_05 / PR-07.** Backend và hai model đã qua kiểm thử tích hợp cục bộ. **Chưa phê duyệt promotion lên production.** Trên tập test IEEE-CIS, LightGBM có PR-AUC cao hơn Logistic Regression nhưng chi phí theo policy cũng cao hơn 26.593,50 USD. Xem [model card](docs/04-ml-reports/model-card.md) trước khi chọn ngưỡng hoặc triển khai.
 
 ## Kiến trúc và luồng dữ liệu
 
@@ -20,8 +20,8 @@ FastAPI -> kiểm tra request + idempotency -> PostgreSQL transaction + khóa ca
                                       |-> hàng đợi async -> challenger.onnx -> shadow_predictions
                                       |-> scoring_outbox (published = false)
                                                     |
-WAVE_05 dự kiến                                     v
-            relay -> Redpanda (transactions.scored) -> worker Evidently AI -> drift reports
+WAVE_05                                             v
+            relay -> Redpanda (transactions.scored) -> sink -> worker Evidently AI
 ```
 
 ### Contract-First
@@ -55,7 +55,7 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 | Môi trường | Python 3.14.3 trên máy kiểm thử, `uv` và [uv.lock](uv.lock). [pyproject.toml](pyproject.toml) khai báo Python `>=3.11`. Image backend dùng Python 3.12 slim. |
 | Training | DuckDB, LightGBM, XGBoost, CatBoost, PyTorch, MLflow. Cấu hình máy tham chiếu dùng RTX 4070 Laptop 8 GB VRAM và 16 GB DDR5 RAM. Kết quả GPU có thể thay đổi giữa các lần chạy. |
 | Serving | FastAPI, Uvicorn, ONNX Runtime, Redis 7 với Lua, PostgreSQL 17, SQLAlchemy async, asyncpg và Alembic. |
-| Streaming và giám sát | Compose có Redpanda, Prometheus và Grafana. WAVE_05 dự kiến tách Evidently AI thành worker riêng để giữ image serving nhỏ. |
+| Streaming và giám sát | Compose có Redpanda, Prometheus và Grafana. Relay và consumer dùng nhóm `stream`. Worker Evidently dùng nhóm `drift` tách khỏi image serving. |
 
 - **Backend image < 400 MB** theo giới hạn 400.000.000 byte. WAVE_04.5 đo được 380.893.134 byte. [Dockerfile.backend](infra/Dockerfile.backend) chạy non-root với UID/GID `10001:10001`.
 - [Compose release](infra/docker-compose.release.yml) chạy độc lập với root filesystem read-only, bỏ Linux capabilities, 0 bind-mount và 0 cổng PostgreSQL/Redis trên host. Dữ liệu trên `tmpfs` mất khi dừng container. Cần thiết kế lưu trữ bền vững trước khi dùng cho production.
@@ -72,13 +72,14 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 |   |-- configs/               Feature, cost matrix và cấu hình benchmark
 |   `-- src/                   EDA, DuckDB, training, calibration, export và pack
 |-- backend/
-|   |-- alembic/versions/      Migration 0001, 0002 và 0003
+|   |-- alembic/versions/      Migration 0001 đến 0004
 |   `-- app/
 |       |-- api/               Routes và validation
 |       |-- core/              Settings, lỗi, idempotency và metrics
 |       |-- db/                ORM và AsyncSession
 |       |-- feature_store/     Redis online store và sliding_window.lua
 |       |-- ml/                Registry, ONNX và TreeSHAP
+|       |-- workers/           Relay outbox và consumer Redpanda
 |       `-- services/          Scoring, rules, cases, models và shadow
 |-- infra/                     Dockerfile backend và hai cấu hình Compose
 |-- scripts/                   AST guards, kiểm tra contract và Compose
@@ -95,7 +96,7 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 | WAVE_03 | Hoàn thành benchmark | Áp dụng nguyên tắc Purged Embargo CV bằng **một chronological holdout** tại mốc 70% và 85%, chưa chạy CV nhiều fold. Embargo IEEE-CIS 259.200 giây, ULB 3.600 giây. Cost-Sensitive Calibration và chọn ngưỡng trên validation. ONNX parity dưới `1e-5` trên 1.000 mẫu và toàn bộ 88.581 giao dịch test. Xem [ablation study](docs/04-ml-reports/imbalance-ablation-study.md). |
 | WAVE_04 / PR-06 | Hoàn thành | Champion LightGBM, Challenger XGBoost, Selective TreeSHAP, Rule Engine, API scoring/cases/rules. Drill 20 request trùng tạo một giao dịch. Race resolve cho 1 × `200` và 19 × `409`. Test rollback giữa transaction và cô lập shadow khi lỗi hoặc chậm 5 giây. |
 | WAVE_04.5 / PR-06.1 | Đã xác minh cục bộ | Migration `0003_outbox_publish`, index `ix_scoring_unpublished`, admin token tùy chọn, transaction riêng cho projection và seed ngưỡng từng role. Lần kiểm thử ghi nhận 67 passed, 0 failed, 0 skipped. |
-| WAVE_05 | Kế hoạch | Relay đọc outbox chưa publish theo `created_at, transaction_id`, phát `transactions.scored` và tách worker Evidently để theo dõi drift. Hiện mới có contract, broker trong Compose và cursor trong DB. |
+| WAVE_05 / PR-07 | Kiểm thử cục bộ | Relay dùng `SKIP LOCKED`, Kafka key `card_uid` và `event_id = transaction_id`. Hai consumer group đọc 41 bản tin mỗi nhóm, sink lưu 40 giao dịch duy nhất. Xem [báo cáo drift](docs/04-ml-reports/drift-report.md) và [bài học kiến trúc](docs/02-architecture/learned-patterns.md). |
 
 ## Cài đặt và kiểm thử
 
@@ -133,16 +134,13 @@ Benchmark ghi kết quả vào `ml/data/processed/`. Export tạo `ml/artifacts/
 
 ### 3. Chạy API cục bộ
 
-Dùng Compose cho PostgreSQL và Redis, chạy FastAPI trên host. Nạp `FRAUD_POSTGRES_PASSWORD` và `FRAUD_DATABASE_URL` từ nguồn secret vào môi trường PowerShell. URL dùng driver `postgresql+asyncpg`, user và database `fraud`, host `127.0.0.1`, cổng `5432`. Mật khẩu phải khớp với PostgreSQL đã khởi tạo.
+Sau khi đóng gói artifact, nạp `FRAUD_POSTGRES_PASSWORD` và `FRAUD_DATABASE_URL` từ nguồn secret. URL trong mạng Compose dùng driver `postgresql+asyncpg`, user và database `fraud`, host `postgres` và cổng `5432`. Compose truyền URL này vào backend và đặt `FRAUD_REDIS_URL=redis://redis:6379/0`. PostgreSQL và Redis không mở cổng host.
 
 ```powershell
-docker compose -f infra/docker-compose.yml --profile core up -d postgres redis
-docker compose -f infra/docker-compose.yml exec postgres pg_isready -U fraud -d fraud
-# Chạy migration sau khi PostgreSQL báo accepting connections
-$env:FRAUD_REDIS_URL = "redis://127.0.0.1:6379/0"
-$env:MODEL_ARTIFACTS_DIR = (Resolve-Path ml/artifacts/runtime).Path
-uv run --locked --all-groups alembic -c backend/alembic.ini upgrade head
-uv run --locked --all-groups uvicorn backend.app.main:create_app --factory --host 127.0.0.1 --port 8000
+docker build -f infra/Dockerfile.backend -t fintech-fraud-shield/backend:local .
+docker compose -f infra/docker-compose.yml --profile core up -d --wait postgres redis
+docker compose -f infra/docker-compose.yml --profile core run --rm --no-deps backend alembic -c backend/alembic.ini upgrade head
+docker compose -f infra/docker-compose.yml --profile core up -d --wait backend
 ```
 
 Từ terminal khác, kiểm tra readiness và gửi một giao dịch mẫu. Gửi lại nguyên request với cùng key để kiểm tra replay.
@@ -170,16 +168,30 @@ Các endpoint vận hành gồm `/healthz`, `/readyz`, `/metrics` và `GET /v1/m
 | `mlops` | MLflow trên cổng 5000 |
 | `full` | Redpanda, Prometheus, Grafana |
 
-Các profile hoạt động độc lập. Chạy toàn bộ `core` cần image frontend được cung cấp riêng. Compose hiện chưa truyền URL PostgreSQL và Redis vào service backend. Khi chạy backend trong container, cần cấp các biến kết nối bằng tên service `postgres` và `redis`.
+Các profile hoạt động độc lập. Chạy toàn bộ `core` cần image frontend riêng. Các lệnh dưới đây giả định đã build backend ở bước 3.
 
 ```powershell
-docker build -f infra/Dockerfile.backend -t fintech-fraud-shield/backend:local .
 docker image inspect fintech-fraud-shield/backend:local --format "{{.Size}}"
 docker compose -f infra/docker-compose.release.yml config --quiet
-docker compose -f infra/docker-compose.yml --profile full up -d
-docker compose -f infra/docker-compose.yml --profile full stop
-# Sau khi dừng API, hạ các dịch vụ dev và giữ lại named volumes
-docker compose -f infra/dockhttps://github.com/GlocalBan/fintech-fraud-shielder-compose.yml --profile core --profile mlops --profile full down
+docker compose -f infra/docker-compose.yml --profile full up -d redpanda
+```
+
+### 5. Chạy worker riêng
+
+Các module dưới đây chạy trong môi trường Python có mã nguồn và kết nối được tới PostgreSQL và Redpanda. Cấp `FRAUD_DATABASE_URL` và `FRAUD_KAFKA_BOOTSTRAP` qua môi trường. Trong mạng Compose, broker là `redpanda:9092`. Chạy từng tiến trình riêng. Hai worker Kafka xử lý liên tục, worker drift chạy một lần sau khi sink có dữ liệu. Compose hiện không tự tạo worker. Cần cấp metadata, runtime bundle và `ml/data/processed/serving_samples.npz` cho drift.
+
+```powershell
+uv run --locked --no-default-groups --group serving --group stream python -m backend.app.workers.outbox_relay
+uv run --locked --no-default-groups --group serving --group stream python -m backend.app.workers.stream_consumer
+uv run --locked --no-default-groups --group serving --group drift python -m ml.src.drift_monitor
+```
+
+Để tái hiện drill từ host mà không mở cổng của stack chính, chạy lệnh sau. Pytest tạo stack tạm riêng. Đặt `WRITE_DRILL_REPORT=1` nếu muốn ghi đè báo cáo bằng kết quả drill.
+
+```powershell
+uv run --locked --all-groups pytest -v tests/test_stream_replay.py --tb=short
+# Dừng các service dev đã bật và giữ named volumes
+docker compose -f infra/docker-compose.yml --profile core --profile mlops --profile full down
 ```
 
 Xem [CHANGELOG.md](CHANGELOG.md) để biết thứ tự migration và các thay đổi khi nâng cấp. Migration `0003_outbox_publish` đặt `published = false` cho cả bản ghi cũ đã projected. Việc seed ngưỡng mới giữ nguyên các hàng model đã tồn tại.

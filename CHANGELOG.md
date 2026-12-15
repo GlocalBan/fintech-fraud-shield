@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- PR-07 adds an at-least-once Redpanda relay, an independent duplicate-safe sink and timestamped delayed labels. Run Alembic through `0004_stream_sink_and_drift` before scoring. Existing predictions have no scoring-time vector.
+- Stream and drift workers use separate dependency groups. Evidently 0.7.23 requires pandas 2.x here. Score drift stays informational under HOLD.
+- PostgreSQL and Redis now use internal service names only. Compose checks health for the database, cache, broker and backend. See the README for updated migration and startup commands.
+
 - Apply migration `0003_outbox_publish` before starting PR-06.1. Existing outbox rows start unpublished, including rows already projected to Redis. Projection now uses a separate transaction without changing pooled connection isolation.
 - Set `FRAUD_ADMIN_TOKEN` to require `X-Admin-Token` for model promotion and rollback. Unset preserves the previous behavior.
 - Run `python -m ml.src.export_onnx` then `python -m ml.src.pack_serving` to refresh both models' validation thresholds. Seeding preserves existing model rows.

@@ -55,6 +55,18 @@ def main():
     require(command[command.index("--memory") + 1] == "512M" and command[command.index("--smp") + 1] == "1",
             "Incorrect Redpanda resource flags")
 
+    for services in (dev, release):
+        for name in ("postgres", "redis"):
+            require(not services[name].get("ports"), f"{name}: unexpected host port")
+        for name in ("postgres", "redis", "backend", "redpanda"):
+            check = services[name].get("healthcheck", {})
+            require(not check.get("disable") and check.get("test", ["NONE"])[0] in ("CMD", "CMD-SHELL"),
+                    f"{name}: missing healthcheck")
+        require(services["backend"]["user"] == "10001:10001" and services["backend"]["read_only"],
+                "Backend must run read-only as UID 10001")
+        for service in services.values():
+            require(all(v["type"] == "volume" and v.get("source") for v in service.get("volumes", [])),
+                    "Only named volumes allowed")
     for name, service in release.items():
         require(int(service["mem_limit"]) == LIMITS[name] * MIB, f"{name}: incorrect release memory limit")
         require(not service.get("volumes"), f"{name}: release service mount was not reset")

@@ -5,6 +5,8 @@ requires-python = ">=3.11"
 dependencies = []
 
 [dependency-groups]
+drift = ["evidently>=0.7.23,<0.8", "scipy>=1.14,<2", "pandas>=2.3.3,<3"]
+stream = ["aiokafka>=0.15,<1"]
 training = [
     "numpy>=2,<2.5", "joblib>=1.4,<2", "psutil>=7,<8", "types-psutil>=7",
     "scikit-learn>=1.7,<2", "imbalanced-learn>=0.14,<1", "lightgbm>=4.6,<5",

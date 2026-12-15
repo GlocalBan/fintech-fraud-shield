@@ -73,7 +73,8 @@ services:
     ports: !reset []
     tmpfs:
       - /tmp:mode=1777,size=16m
-      - /var/lib/redpanda/data:uid=101,gid=101,mode=0700,size=128m
+      - /etc/redpanda:uid=101,gid=101,mode=0700,size=1m
+      - /var/lib/redpanda/data:uid=101,gid=101,mode=0700,size=512m
   prometheus:
     <<: *release
     extends:

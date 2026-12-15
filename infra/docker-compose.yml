@@ -8,19 +8,40 @@ services:
       POSTGRES_DB: fraud
       POSTGRES_PASSWORD: ${FRAUD_POSTGRES_PASSWORD:-}
     volumes: [postgres-data:/var/lib/postgresql/data]
-    ports: ['127.0.0.1:5432:5432']
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, fraud, -d, fraud]
+      interval: 3s
+      timeout: 3s
+      retries: 30
   redis:
     profiles: [core]
     mem_limit: 512m
     image: redis:7-alpine
     command: [redis-server, --maxmemory, 384mb, --maxmemory-policy, noeviction, --appendonly, 'yes']
     volumes: [redis-data:/data]
-    ports: ['127.0.0.1:6379:6379']
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 30
   backend:
     profiles: [core]
     mem_limit: 1g
     image: ${FRAUD_BACKEND_IMAGE:-fintech-fraud-shield/backend:local}
-    depends_on: [postgres, redis]
+    user: '10001:10001'
+    read_only: true
+    environment:
+      - FRAUD_DATABASE_URL
+      - FRAUD_REDIS_URL=redis://redis:6379/0
+      - FRAUD_ADMIN_TOKEN
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
     ports: ['127.0.0.1:8000:8000']
   frontend:
     profiles: [core]
@@ -39,8 +60,13 @@ services:
     profiles: [full]
     mem_limit: 1g
     image: docker.redpanda.com/redpandadata/redpanda:v25.2.1
-    command: [redpanda, start, --mode, dev-container, --memory, 512M, --smp, '1', --kafka-addr, PLAINTEXT://0.0.0.0:9092, --advertise-kafka-addr, PLAINTEXT://redpanda:9092]
+    command: [redpanda, start, --mode, dev-container, --memory, 512M, --smp, '1', --rpc-addr, '0.0.0.0:33145', --advertise-rpc-addr, 'redpanda:33145', --kafka-addr, PLAINTEXT://0.0.0.0:9092, --advertise-kafka-addr, PLAINTEXT://redpanda:9092]
     volumes: [redpanda-data:/var/lib/redpanda/data]
+    healthcheck:
+      test: [CMD, rpk, cluster, info, -X, brokers=127.0.0.1:9092]
+      interval: 3s
+      timeout: 5s
+      retries: 30
   prometheus:
     profiles: [full]
     mem_limit: 384m

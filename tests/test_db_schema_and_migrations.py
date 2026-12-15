@@ -1,4 +1,5 @@
 import asyncio
+import json
 import secrets
 from pathlib import Path
 from uuid import uuid4
@@ -31,6 +32,7 @@ TABLES = {
     "review_cases",
     "drift_reports",
     "scoring_outbox",
+    "consumed_scoring_events",
 }
 
 
@@ -129,6 +131,10 @@ def test_live_migrations_and_constraints(postgres_url):
 
     command.upgrade(config, "head")
     assert asyncio.run(tables()) == TABLES
+    command.downgrade(config, "0003_outbox_publish")
+    assert asyncio.run(tables()) == TABLES - {"consumed_scoring_events"}
+    command.upgrade(config, "0004_stream_sink_and_drift")
+    assert asyncio.run(tables()) == TABLES
     command.downgrade(config, "base")
     assert asyncio.run(tables()) == set()
     command.upgrade(config, "head")
@@ -188,3 +194,99 @@ def test_live_migrations_and_constraints(postgres_url):
     command.upgrade(config, "head")
     asyncio.run(check_outbox(True))
     command.check(config)
+
+
+@pytest.mark.postgres
+def test_relay_and_sink(postgres_url):
+    from unittest.mock import AsyncMock
+
+    from backend.app.db.models import ScoringOutbox, Transaction
+    from backend.app.workers.outbox_relay import relay_batch
+    from backend.app.workers.stream_consumer import persist
+    from shared.feature_spec import SCHEMA_HASH
+
+    config = Config(str(ROOT / "backend/alembic.ini"))
+    config.attributes["database_url"] = postgres_url
+    command.upgrade(config, "head")
+
+    async def exercise(db):
+        ids = sorted([uuid4(), uuid4()])
+        async with db.transaction() as session:
+            for i, uid in enumerate(ids):
+                session.add(
+                    Transaction(
+                        id=uid,
+                        external_tx_id=str(uid),
+                        idempotency_key=str(uid),
+                        card_uid="card",
+                        amount=10,
+                        tx_timestamp=text("now()"),
+                    )
+                )
+                await session.flush()
+                score = {
+                    "transaction_id": str(uid),
+                    "model_version": "model",
+                    "calibrated_prob": 0.2,
+                    "decision": "REVIEW",
+                    "latency_ms": 1.0,
+                    "schema_hash": SCHEMA_HASH,
+                }
+                session.add(ScoringOutbox(transaction_id=uid, request_hash="a" * 64, payload=score, projected=bool(i)))
+
+        async def flags():
+            async with db.session() as session:
+                return (
+                    await session.execute(
+                        text("SELECT projected, published FROM scoring_outbox ORDER BY transaction_id")
+                    )
+                ).all()
+
+        producer = AsyncMock()
+        producer.send_and_wait.side_effect = TimeoutError
+        with pytest.raises(TimeoutError):
+            await relay_batch(db, producer, 1)
+        assert await flags() == [(False, False), (True, False)]
+        first = producer.send_and_wait.call_args
+        assert first.args == ("transactions.scored",)
+        assert first.kwargs["key"] == b"card"
+        message = json.loads(first.kwargs["value"])
+        assert message["event_id"] == message["transaction_id"] == str(ids[0])
+        assert "idempotency_key" not in message
+        producer.send_and_wait.side_effect = None
+        async with db.transaction() as session:
+            await session.execute(
+                text("SELECT 1 FROM scoring_outbox WHERE transaction_id=:id FOR UPDATE"), {"id": ids[0]}
+            )
+            async with asyncio.timeout(5):
+                assert await relay_batch(db, producer, 2) == 1
+        assert await flags() == [(False, False), (True, True)]
+        assert await relay_batch(db, producer, 1) == 1
+        assert producer.send_and_wait.call_args == first
+        assert await relay_batch(db, producer, 1) == 0
+        assert await flags() == [(False, True), (True, True)]
+        with pytest.raises(ValueError):
+            await relay_batch(db, producer, 0)
+        with pytest.raises(ValueError):
+            await persist(db, {**message, "schema_hash": "0" * 64})
+        async with asyncio.TaskGroup() as group:
+            for _ in range(20):
+                group.create_task(persist(db, message))
+        async with db.session() as session:
+            row = (
+                await session.execute(
+                    text("SELECT event_id,transaction_id,observed_label,label_observed_at FROM consumed_scoring_events")
+                )
+            ).one()
+            assert row == (ids[0], ids[0], None, None)
+        assert await flags() == [(False, True), (True, True)]
+        print("ACK failure retried, locked row skipped, 20 concurrent deliveries -> 1 sink row")
+
+    async def run():
+        db = Database(postgres_url)
+        try:
+            await exercise(db)
+        finally:
+            await db.dispose()
+
+    asyncio.run(run())
