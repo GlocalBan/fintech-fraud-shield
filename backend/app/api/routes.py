@@ -174,4 +174,7 @@ async def promote(version: Opaque, event: Literal["promote", "rollback"], reques
             raise HTTPException(403)
     state = ready(request)
     async with state.db.transaction() as session:
-        return await model_service.swap(session, state.registry, version, rollback=event == "rollback")
+        result = await model_service.swap(session, state.registry, version, rollback=event == "rollback")
+    # A failed commit must leave the previous snapshot intact.
+    state.registry.active_snapshot = None
+    return result

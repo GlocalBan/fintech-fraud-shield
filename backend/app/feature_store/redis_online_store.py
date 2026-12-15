@@ -34,7 +34,11 @@ class RedisOnlineStore:
         self._windows = (spec.hour * MICROS, spec.day * MICROS, spec.week * MICROS, spec.std_floor)
         source = Path(__file__).with_name("sliding_window.lua").read_text(encoding="utf-8")
         # redis-py retries EVALSHA after SCRIPT LOAD on NOSCRIPT.
+        self._client = client
         self._script = client.register_script(source)
+
+    async def preload(self) -> None:
+        await self._client.script_load(self._script.script)
 
     async def lookup(
         self,

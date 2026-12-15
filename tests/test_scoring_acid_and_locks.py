@@ -308,6 +308,113 @@ async def test_shadow_isolation(live, monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
+async def test_active_cache_epoch(live):
+    client, state = live
+    registry = state.registry
+    first = check(await post(client, "epoch-0"), "post", "/v1/scoring", 200)
+    cached = registry.active_snapshot
+    assert cached.champion.model_version == first["model_version"]
+    assert (await post(client, "epoch-1")).status_code == 200
+    assert registry.active_snapshot is cached
+    version = cached.challenger.model_version
+    assert (await client.post("/v1/models/bad/promote")).status_code == 409
+    assert registry.active_snapshot is cached
+    result = await client.post(f"/v1/models/{version}/promote")
+    assert result.status_code == 200 and registry.active_snapshot is None
+    assert (await post(client, "epoch-2")).json()["model_version"] == version
+    rollback = result.json()["challenger"]["model_version"]
+    assert (await client.post(f"/v1/models/{rollback}/rollback")).status_code == 200
+    assert registry.active_snapshot is None
+    # Simulate another serving process still holding its previous snapshot.
+    registry.active_snapshot = cached
+    assert (await post(client, "epoch-3")).json()["model_version"] == rollback
+    assert registry.active_snapshot is not cached
+
+
+@pytest.mark.asyncio
+async def test_lua_preload_and_noscript(live, monkeypatch):
+    client, state = live
+    redis = state.redis
+    assert await redis.script_exists(state.store._script.sha) == [True]
+    await redis.script_flush()
+    await state.store.preload()
+    assert await redis.script_exists(state.store._script.sha) == [True]
+    commands = []
+    execute = redis.execute_command
+
+    async def tracked(command, *args, **kwargs):
+        commands.append(command)
+        return await execute(command, *args, **kwargs)
+
+    monkeypatch.setattr(redis, "execute_command", tracked)
+    check(await post(client, "lua-warm"), "post", "/v1/scoring", 200)
+    assert commands == ["EVALSHA", "EVALSHA"]
+    await redis.script_flush()
+    commands.clear()
+    check(await post(client, "lua-cold"), "post", "/v1/scoring", 200)
+    assert commands == ["EVALSHA", "SCRIPT LOAD", "EVALSHA", "EVALSHA"]
+    assert await redis.zcard("{velocity}:card:card_lua-cold") == 1
+
+
+@pytest.mark.asyncio
+async def test_scoring_round_trips_and_wal(live, monkeypatch):
+    client, state = live
+    engine = state.db.engine.sync_engine
+    async with state.db.transaction() as session:
+        await session.execute(
+            text("""CREATE FUNCTION require_durability() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF current_setting('synchronous_commit') <> 'on' THEN
+            RAISE EXCEPTION 'TX1 durability changed';
+          END IF;
+          RETURN NEW;
+        END $$""")
+        )
+        await session.execute(
+            text("""CREATE TRIGGER require_durability BEFORE INSERT ON scoring_outbox
+            FOR EACH ROW EXECUTE FUNCTION require_durability()""")
+        )
+    try:
+        check(await post(client, "prime"), "post", "/v1/scoring", 200)
+        await state.shadow.queue.join()
+        statements, pings = [], []
+        ping = engine.dialect.do_ping
+
+        def observe_ping(conn):
+            pings.append(True)
+            return ping(conn)
+
+        monkeypatch.setattr(engine.dialect, "do_ping", observe_ping)
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def record(conn, cursor, sql, *args):
+            if asyncio.current_task() is not state.shadow.worker:
+                statements.append(sql)
+
+        try:
+            check(await post(client, "durable"), "post", "/v1/scoring", 200)
+            await state.shadow.queue.join()
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert not pings
+        assert len(statements) == 4
+        assert [s.split()[0] for s in statements] == ["INSERT", "SELECT", "WITH", "UPDATE"]
+        assert "SELECT 1" not in " ".join(statements)
+        assert "model_versions.artifact_uri" not in " ".join(statements)
+        assert "projected" in statements[-1] and "published" not in statements[-1]
+        async with state.db.session() as session:
+            assert (await session.execute(text("SHOW synchronous_commit"))).scalar_one() == "on"
+            assert (
+                await session.execute(text("SELECT count(*) FROM scoring_outbox WHERE projected"))
+            ).scalar_one() == 2
+        print("TX1 synchronous_commit=on, hot SQL=4, pings=0, projected=2")
+    finally:
+        async with state.db.transaction() as session:
+            await session.execute(text("DROP TRIGGER require_durability ON scoring_outbox"))
+            await session.execute(text("DROP FUNCTION require_durability()"))
+
+
+@pytest.mark.asyncio
 async def test_policy_sql_and_shadow(live, monkeypatch):
     client, state = live
     monkeypatch.setattr(state.registry, "predict", lambda role, row: 0.1 if role == "champion" else 0.9)

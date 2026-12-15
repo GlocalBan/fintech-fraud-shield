@@ -1,0 +1,85 @@
+# WAVE_06.5 · PR-08.1 · Scoring latency
+
+**Local SLA gate PASS.** All nine uninstrumented p95 values per topology are strictly below 40 ms. Release HTTP peaks at 15.580 ms and host ASGI at 27.300 ms. The baseline at commit `c8718f8` also passed. This run did not reproduce the 51–80 ms host measurements from WAVE_05.5.
+
+## Protocol
+
+Use the local release images built from the same checkout and the locked Python environment. Run one topology at a time.
+
+```powershell
+python scripts/benchmark_latency.py --mode container --samples 100 --runs 3 --warmup 10 --threshold-ms 40
+python scripts/benchmark_latency.py --mode asgi --samples 100 --runs 3 --warmup 10 --threshold-ms 40
+```
+
+Add `--profile` to collect the phase tables. The baseline used the same probe and workload from memory before application changes. Each experiment used its own Compose project with migrations to head. Requests are sequential, with 10 warmups and 100 scored samples per action per run, rotating the first action. Every request has a fresh card, transaction ID and idempotency key. USD 120 uses the model. Rules force REVIEW at 200 and BLOCK at 300. The client checks every HTTP status and decision. The p95 timer includes request construction, transport, response body and decoding. A single miss fails the command.
+
+Release HTTP uses a separate read-only client container on the Compose network, persistent HTTP, Uvicorn, Redis with AOF and PostgreSQL on the release tmpfs. Both release measurements after the change recorded 990 outbox rows, 990 projected and 990 shadow predictions including warmups. Host ASGI uses HTTPX in process and loopback ports to the ephemeral test database and Redis. The two setups also differ in Python, persistence and server path. Their latency difference cannot isolate the Windows/WSL2 bridge alone. This measures single-client latency with ephemeral storage. Sustained throughput, production disk fsync latency and crash recovery across host loss require separate evidence.
+
+## Client p95 in milliseconds
+
+| Mode | Measurement | Run | APPROVE | REVIEW | BLOCK | Exit |
+|---|---|---:|---:|---:|---:|---:|
+| container | Before, profiled | 1 | 14.533 | 15.262 | 15.495 | 0 |
+| container | Before, profiled | 2 | 15.187 | 15.893 | 15.231 | 0 |
+| container | Before, profiled | 3 | 14.573 | 15.763 | 15.530 | 0 |
+| container | After, profiled | 1 | 14.679 | 18.386 | 14.788 | 0 |
+| container | After, profiled | 2 | 14.115 | 14.892 | 14.313 | 0 |
+| container | After, profiled | 3 | 12.783 | 14.720 | 15.147 | 0 |
+| asgi | Before, profiled | 1 | 36.732 | 36.021 | 36.920 | 0 |
+| asgi | Before, profiled | 2 | 38.704 | 35.835 | 36.959 | 0 |
+| asgi | Before, profiled | 3 | 36.177 | 36.951 | 35.192 | 0 |
+| asgi | After, profiled | 1 | 25.900 | 26.491 | 38.463 | 0 |
+| asgi | After, profiled | 2 | 25.125 | 27.397 | 26.829 | 0 |
+| asgi | After, profiled | 3 | 24.977 | 26.769 | 28.541 | 0 |
+| container | Final | 1 | 14.398 | 15.580 | 15.248 | 0 |
+| container | Final | 2 | 13.926 | 14.963 | 15.070 | 0 |
+| container | Final | 3 | 12.974 | 14.015 | 14.412 | 0 |
+| asgi | Final | 1 | 27.093 | 27.300 | 25.777 | 0 |
+| asgi | Final | 2 | 26.151 | 26.080 | 26.403 | 0 |
+| asgi | Final | 3 | 26.122 | 26.076 | 25.697 | 0 |
+
+## Phase breakdown
+
+Each cell gives median / p95 in ms over 300 measured requests per action, except `sql` which counts synchronous application statements. SQL counts exclude protocol BEGIN/COMMIT, pool probes and the separate shadow session. `db_tx1_total` includes checkout, history, Redis read, calibrated ONNX, explanations and commit. `pool_ping` is nested in transaction times. Percentiles must not be added. The APPROVE SHAP time measures the early return. Timings are attached only by the isolated benchmark wrapper.
+
+### Release HTTP
+
+| Phase | APPROVE before | APPROVE after | REVIEW before | REVIEW after | BLOCK before | BLOCK after |
+|---|---:|---:|---:|---:|---:|---:|
+| pool_ping | 1.6229 / 2.0200 | 0.0000 / 0.0000 | 1.6555 / 2.0190 | 0.0000 / 0.0000 | 1.6521 / 2.0023 | 0.0000 / 0.0000 |
+| redis_read | 0.4101 / 0.5221 | 0.4228 / 0.5667 | 0.4180 / 0.5394 | 0.4399 / 0.6437 | 0.4252 / 0.5435 | 0.4202 / 0.5719 |
+| onnx_infer | 0.1355 / 0.1928 | 0.1309 / 0.1737 | 0.1412 / 0.2007 | 0.1413 / 0.2200 | 0.1405 / 0.1887 | 0.1333 / 0.1791 |
+| shap | 0.0015 / 0.0019 | 0.0016 / 0.0019 | 0.3748 / 0.4460 | 0.3852 / 0.5092 | 0.3797 / 0.4618 | 0.3835 / 0.4601 |
+| db_tx1_total | 7.0462 / 7.9587 | 6.0931 / 7.4927 | 7.6293 / 8.7200 | 6.8491 / 8.7184 | 7.7737 / 8.6539 | 6.6991 / 8.0554 |
+| redis_write | 0.4968 / 1.2203 | 0.4149 / 0.5247 | 0.4995 / 1.2795 | 0.4332 / 0.5671 | 0.5111 / 1.2289 | 0.4179 / 0.5481 |
+| db_tx2_projected | 3.5185 / 4.1365 | 1.2621 / 1.5190 | 3.5552 / 4.1682 | 1.3017 / 1.6192 | 3.5601 / 4.1600 | 1.2485 / 1.5944 |
+| shadow_enqueue | 0.0040 / 0.0045 | 0.0040 / 0.0046 | 0.0040 / 0.0048 | 0.0041 / 0.0057 | 0.0040 / 0.0045 | 0.0040 / 0.0047 |
+| total_ms | 13.1857 / 14.8702 | 11.7684 / 14.1146 | 13.8886 / 15.7515 | 12.7899 / 16.6481 | 14.0272 / 15.4771 | 12.5613 / 14.7798 |
+| sql | 5 / 5 | 4 / 4 | 5 / 5 | 4 / 4 | 5 / 5 | 4 / 4 |
+
+### Host ASGI
+
+| Phase | APPROVE before | APPROVE after | REVIEW before | REVIEW after | BLOCK before | BLOCK after |
+|---|---:|---:|---:|---:|---:|---:|
+| pool_ping | 4.8518 / 6.3568 | 0.0000 / 0.0000 | 4.8282 / 6.1819 | 0.0000 / 0.0000 | 4.8253 / 6.3984 | 0.0000 / 0.0000 |
+| redis_read | 0.9984 / 1.2199 | 0.9958 / 1.1836 | 1.0160 / 1.1847 | 1.0042 / 1.2139 | 1.0001 / 1.1919 | 1.0254 / 1.7754 |
+| onnx_infer | 0.1834 / 0.2345 | 0.1796 / 0.2323 | 0.1852 / 0.2321 | 0.1789 / 0.2278 | 0.1858 / 0.2637 | 0.1834 / 0.3062 |
+| shap | 0.0015 / 0.0019 | 0.0015 / 0.0018 | 0.3802 / 0.4998 | 0.3749 / 0.4955 | 0.3829 / 0.4782 | 0.3852 / 0.5583 |
+| db_tx1_total | 16.8227 / 20.3476 | 12.1682 / 13.9511 | 17.0666 / 19.8186 | 13.0629 / 14.8698 | 17.4026 / 19.7576 | 13.2228 / 20.0226 |
+| redis_write | 1.4378 / 1.7446 | 1.0107 / 1.1932 | 1.4568 / 1.7164 | 1.0198 / 1.2741 | 1.4608 / 1.8430 | 1.0446 / 1.5545 |
+| db_tx2_projected | 11.6682 / 13.5091 | 5.7016 / 6.2353 | 11.6977 / 13.4913 | 5.7744 / 6.6423 | 11.5963 / 13.6556 | 5.7979 / 7.4876 |
+| shadow_enqueue | 0.0046 / 0.0056 | 0.0043 / 0.0050 | 0.0046 / 0.0053 | 0.0044 / 0.0052 | 0.0046 / 0.0059 | 0.0044 / 0.0059 |
+| total_ms | 32.1088 / 37.7531 | 23.0371 / 25.1614 | 32.9973 / 36.1899 | 24.0056 / 27.1652 | 32.9496 / 36.9362 | 24.1876 / 35.2947 |
+| sql | 5 / 5 | 4 / 4 | 5 / 5 | 4 / 4 | 5 / 5 | 4 / 4 |
+
+## What changed
+
+- The warm path drops from five SQL statements to four. A PostgreSQL row revision check rides the existing history SELECT. Model metadata is immutable in the local cache. A committed promote or rollback clears it, and a changed revision from another replica forces a reload. Cold paths still use five statements. Recovery of stale projections can need extra queries.
+- The API pool no longer pings every checkout. A stale socket can surface a 503 on the first request after disconnect. Retry with the same idempotency key. Background service pools keep their original pre-ping default.
+- Load Lua at startup. redis-py already used EVALSHA and reloads on NOSCRIPT. Preloading removes the cold miss. There was no per-request Lua source transfer to eliminate.
+- TX1 retains transaction-scoped locks, uniqueness arbitration, atomic prediction/case/outbox writes and synchronous commit. Redis advances only after TX1. TX2 uses one parameterized, conditional UPDATE with synchronous commit still on. The shadow enqueue now follows the marker attempt in a finally block, avoiding two concurrent writers to the same row on the normal path. A failed projection remains repairable on replay.
+- For REVIEW, TX2 p95 fell from 13.4913 to 6.6423 ms on the host and 4.1682 to 1.6192 ms in Release. Host pool ping p95 fell from 6.1819 ms to zero. SHAP p95 remained below 1 ms, so the explainer was unchanged. The combined changes do not establish individual causal savings for each operation. Release profiled REVIEW p95 rose from 15.7515 to 16.6481 ms even as the median fell.
+
+## Integrity checks
+
+The concurrency drill returned 20 HTTP 200 responses and one transaction, prediction, case, outbox entry, shadow prediction and Redis member. A PostgreSQL trigger checked `synchronous_commit = on` inside TX1. Fault injection left zero orphan rows. The stream replay and stale-model schema rejection tests passed. No transaction isolation setting, migration, API contract or model policy changed.

@@ -2,7 +2,7 @@
 
 Fintech Fraud Shield chấm điểm rủi ro gian lận theo thời gian thực. `POST /v1/scoring` nhận giao dịch và `Idempotency-Key`, trả về `APPROVE`, `REVIEW` hoặc `BLOCK` cùng xác suất đã hiệu chỉnh, phiên bản model và độ trễ. Hệ thống giảm thời gian chờ bằng cách chạy Challenger bất đồng bộ và chỉ tính TreeSHAP khi cần giải thích quyết định.
 
-**WAVE_06 / PR-08 · Stage 5 đạt PROMOTE_CHAMPION.** Với policy v1.1 trên IEEE-CIS, LightGBM giảm chi phí mô phỏng 36.475,038 USD so với Logistic. Trên ULB, LightGBM có chi phí cao hơn Logistic. Stage 6 vẫn chờ đạt mục tiêu latency trước khi triển khai production. Xem [model card](docs/04-ml-reports/model-card.md).
+**WAVE_06.5 / PR-08.1 · Stage 5 PROMOTE_CHAMPION · Stage 6 đạt SLA cục bộ.** Với policy v1.1 trên IEEE-CIS, LightGBM giảm chi phí mô phỏng 36.475,038 USD so với Logistic. Trên ULB, LightGBM có chi phí cao hơn Logistic. [Benchmark Stage 6](docs/03-performance/latency-benchmark-report.md) đạt 9/9 p95 dưới 40 ms trên mỗi topology. Mức cao nhất là 15,580 ms với Release HTTP và 27,300 ms với ASGI. Đây là kết quả tuần tự trên stack tạm thời. Xem [model card](docs/04-ml-reports/model-card.md).
 
 ## Kiến trúc và luồng dữ liệu
 
@@ -98,7 +98,8 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 | WAVE_04.5 / PR-06.1 | Đã xác minh cục bộ | Migration `0003_outbox_publish`, index `ix_scoring_unpublished`, admin token tùy chọn, transaction riêng cho projection và seed ngưỡng từng role. Lần kiểm thử ghi nhận 67 passed, 0 failed, 0 skipped. |
 | WAVE_05 / PR-07 | Kiểm thử cục bộ | Relay dùng `SKIP LOCKED`, Kafka key `card_uid` và `event_id = transaction_id`. Hai consumer group đọc 41 bản tin mỗi nhóm, sink lưu 40 giao dịch duy nhất. Xem [báo cáo drift](docs/04-ml-reports/drift-report.md) và [bài học kiến trúc](docs/02-architecture/learned-patterns.md). |
 | WAVE_05.5 / PR-07.1 | Remediation | Lease có thời hạn, xác nhận ACK theo token, image worker riêng và drift float64 có manifest. Stage 5 ở trạng thái HOLD tại PR-07.1. |
-| WAVE_06 / PR-08 | Stage 5 PASS | Khóa calibrator trên Validation, kiểm tra bias theo số tiền, Card Precision@100 và guardrails. Stage 6 PERF_HOLD. |
+| WAVE_06 / PR-08 | Stage 5 PASS | Khóa calibrator trên Validation, kiểm tra bias theo số tiền, Card Precision@100 và guardrails. Stage 6 PERF_HOLD tại PR-08. |
+| WAVE_06.5 / PR-08.1 | Stage 6 PASS cục bộ | Giảm từ 5 xuống 4 câu SQL khi cache nóng. Giữ đồng bộ WAL cho cả hai transaction. |
 
 ## Cài đặt và kiểm thử
 
@@ -194,7 +195,14 @@ docker compose -p fraud-release -f infra/docker-compose.release.yml up -d --wait
 docker compose -p fraud-release -f infra/docker-compose.release.yml down
 ```
 
-Đo p95 ASGI trên stack thử nghiệm riêng bằng `uv run --locked --all-groups python scripts/benchmark_latency.py --samples 100 --runs 3 --warmup 10 --threshold-ms 40`. Mỗi vòng đổi thứ tự ba quyết định. Script trả mã 1 nếu bất kỳ p95 nào đạt hoặc vượt ngưỡng. Pytest kiểm tra chức năng độc lập với phép đo này.
+Đo p95 từ phía client với từng stack tách biệt. Chạy lần lượt sau khi build image backend cục bộ.
+
+```powershell
+uv run --locked --all-groups python scripts/benchmark_latency.py --mode container --samples 100 --runs 3 --warmup 10 --threshold-ms 40
+uv run --locked --all-groups python scripts/benchmark_latency.py --mode asgi --samples 100 --runs 3 --warmup 10 --threshold-ms 40
+```
+
+Thêm `--profile` để đo median và p95 từng pha. `container` dùng HTTP giữa hai container trên cùng Docker network. `asgi` đo từ host tới PostgreSQL và Redis qua cổng loopback tạm. Mỗi lệnh trả mã 1 nếu bất kỳ p95 nào đạt hoặc vượt ngưỡng. Xem [báo cáo trước và sau tối ưu](docs/03-performance/latency-benchmark-report.md) để phân biệt kết quả cục bộ với kiểm thử tải và độ bền trên ổ đĩa production.
 
 ### 6. Chạy worker riêng
 

@@ -6,8 +6,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 
 class Database:
-    def __init__(self, url: str | URL) -> None:
-        self.engine = create_async_engine(url, pool_pre_ping=True, hide_parameters=True)
+    def __init__(self, url: str | URL, *, pre_ping: bool = True) -> None:
+        self.engine = create_async_engine(
+            url, pool_pre_ping=pre_ping, pool_size=5, max_overflow=10, hide_parameters=True
+        )
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
 
     @asynccontextmanager

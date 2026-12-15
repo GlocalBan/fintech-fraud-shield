@@ -31,12 +31,12 @@ async def lifespan(app: FastAPI):
         try:
             state.registry = Registry(settings.model_artifacts_dir)
             if settings.database_url is not None:
-                db = state.db = Database(settings.database_url.get_secret_value())
+                db = state.db = Database(settings.database_url.get_secret_value(), pre_ping=False)
                 redis = state.redis = Redis.from_url(
                     settings.redis_url.get_secret_value(), socket_timeout=2, socket_connect_timeout=2
                 )
                 state.store = RedisOnlineStore(redis)
-                await redis.execute_command("PING")
+                await state.store.preload()
                 async with db.transaction() as session:
                     await seed(session, state.registry)
                 shadow = state.shadow = ShadowRunner(db.sessions, state.registry, state.shadow_errors)

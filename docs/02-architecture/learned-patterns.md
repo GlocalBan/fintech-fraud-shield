@@ -43,3 +43,11 @@ Check for dominated actions algebraically before optimizing thresholds. Share th
 Freeze model roles, action limits and calibration choices before scoring. Fit on early Validation, compare on later Validation after embargo, then lock all datasets together. Compare action costs under the same assumptions. Inspect bias by exposure because global ECE can hide underprediction on large transactions. Report card-level precision only where an entity proxy exists.
 
 Keep the internal policy audit with the existing outbox write. Strip it from replay and broker payloads. Test shadow predictions with a different probability, and measure the synchronous SQL count independently of the asynchronous worker. See [ADR-005](adr/ADR-005-amount-aware-decision-policy-v1-1.md).
+
+## [LEARNED_PATTERN: Hot-Path-RoundTrip-And-Local-WAL-Isolation]
+
+Measure client latency and nested phases separately. A count of application SQL statements misses driver checkout pings. A warm model snapshot can share the history query's PostgreSQL revision check and still catch changes from another replica. Invalidate only after the admin transaction commits.
+
+Keep the financial transaction durable. Only advance Redis after commit, then mark the projection before scheduling a second writer to the same outbox row. A retry can repair a missing marker. Here both commits stay synchronous. Prove the setting inside TX1 and check fault injection, duplicate races and stream replay before accepting a speedup.
+
+Measure the release network and host ASGI separately. Release tmpfs cannot establish persistent-disk WAL latency. Record all runs, including regressions. See the [phase report](../03-performance/latency-benchmark-report.md).

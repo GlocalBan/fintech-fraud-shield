@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- PR-08.1 closes the local 40 ms scoring gate for both Release HTTP and host ASGI. See [phase measurements](docs/03-performance/latency-benchmark-report.md). Use `--mode container` or `--mode asgi` with optional `--profile`.
+- Scoring caches active model metadata with PostgreSQL revision checks, preloads Redis Lua and avoids per-checkout API pings. Retry transient 503 responses with the same idempotency key. TX2 marks the projection before scheduling the shadow write. Both transactions retain synchronous commit.
+
 - PR-08 introduces amount-aware policy v1.1 and records primary and shadow audit data in the existing outbox. The feature schema, public scoring payload and migrations stay unchanged. Legacy thresholds are diagnostic.
 - Stage 5 passes for the preassigned IEEE-CIS LightGBM. The ULB secondary loss trails Logistic. Production latency remains on hold. Rebuild both ONNX graphs and pack the selected isotonic and sigmoid calibrators together. See ADR-005 and the model card.
 

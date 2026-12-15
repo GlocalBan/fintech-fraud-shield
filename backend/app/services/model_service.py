@@ -1,8 +1,9 @@
 import json
+from dataclasses import dataclass
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import String, func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import ModelVersion, RiskRule
@@ -78,6 +79,55 @@ def artifact(model, registry):
         if model.artifact_uri == uri:
             return role
     raise HTTPException(503)
+
+
+@dataclass(frozen=True)
+class ScoringModel:
+    model_version: str
+    schema_hash: str
+    artifact_uri: str
+
+
+@dataclass(frozen=True)
+class ActiveSnapshot:
+    revision: tuple
+    champion: ScoringModel
+    role: str
+    challenger: ScoringModel | None
+
+
+# Piggyback row identities on the existing history read. PostgreSQL changes xmin on
+# every UPDATE, including external schema fixes and swaps from other API replicas.
+_XMIN = literal_column("model_versions.xmin::text", String)
+_LIVE = ModelVersion.state.in_(("CHAMPION", "CHALLENGER"))
+MODEL_REVISION = (
+    select(func.jsonb_object_agg(ModelVersion.state, func.jsonb_build_array(ModelVersion.model_version, _XMIN)))
+    .where(_LIVE)
+    .scalar_subquery()
+)
+
+
+async def scoring_models(session, registry, revision):
+    cached = registry.active_snapshot
+    key = tuple(sorted((state, *pair) for state, pair in (revision or {}).items()))
+    if cached is not None and cached.revision == key:
+        return cached
+    # Only immutable, validated data crosses session boundaries. Read the actual
+    # revision with the metadata in case an admin committed between statements.
+    rows = (await session.execute(select(ModelVersion, _XMIN).where(_LIVE))).all()
+    models = {m.state: ScoringModel(m.model_version, m.schema_hash, m.artifact_uri) for m, _ in rows}
+    if "CHAMPION" not in models:
+        raise HTTPException(503)
+    current = models["CHAMPION"]
+    snapshot = ActiveSnapshot(
+        tuple(sorted((m.state, m.model_version, xmin) for m, xmin in rows)),
+        current,
+        artifact(current, registry),
+        models.get("CHALLENGER"),
+    )
+    if registry.active_snapshot is cached:
+        registry.active_snapshot = snapshot
+    return snapshot
 
 
 async def active(session, registry):

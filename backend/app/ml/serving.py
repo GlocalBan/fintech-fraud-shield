@@ -30,6 +30,7 @@ class Registry:
             or self.meta["imputation_defaults"] != {"ProductCD": -1, "P_emaildomain": -1, "addr1": -1}
         ):
             raise ValueError("Invalid serving metadata")
+        self.active_snapshot = None
         self.sessions = {}
         self.uris = {}
         options = ort.SessionOptions()

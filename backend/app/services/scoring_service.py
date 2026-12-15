@@ -6,15 +6,22 @@ from time import perf_counter
 from typing import cast
 
 from fastapi import HTTPException
-from sqlalchemy import Table, false, func, or_, select, update
+from sqlalchemy import Table, bindparam, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import FraudPrediction, ReviewCase, RiskRule, ScoringOutbox, Transaction
-from backend.app.services.model_service import active, artifact, policy_audit
+from backend.app.services.model_service import MODEL_REVISION, artifact, policy_audit, scoring_models
 from backend.app.services.rule_engine import match_rule
 from shared.feature_spec import SCHEMA_HASH
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+# One parameterized Core statement. Skip a second WAL write if a retry repaired it.
+MARK_PROJECTED = (
+    update(cast(Table, ScoringOutbox.__table__))
+    .where(ScoringOutbox.transaction_id == bindparam("tx_id"), ~ScoringOutbox.projected)
+    .values(projected=True)
+)
 
 
 def history_args(tx):
@@ -76,6 +83,7 @@ async def projected_history(session, store, tx):
                 func.count().filter(device),
                 pending,
                 rules,
+                MODEL_REVISION,
             ).where(*past)
         )
     ).one()
@@ -95,12 +103,13 @@ async def projected_history(session, store, tx):
         history = await store.lookup(**history_args(tx), read_only=True)
         if tuple(history[k] for k in keys) != expected[:4]:
             raise HTTPException(503)
-    return history, [{**r, "all": r["predicates"]} for r in expected[5] or []]
+    return history, [{**r, "all": r["predicates"]} for r in expected[5] or []], expected[6]
 
 
 async def predict(session, state, tx, fingerprint, started):
-    current, role, shadow = await active(session, state.registry)
-    history, rules = await projected_history(session, state.store, tx)
+    history, rules, revision = await projected_history(session, state.store, tx)
+    models = await scoring_models(session, state.registry, revision)
+    current, role, shadow = models.champion, models.role, models.challenger
     row = state.registry.vector(tx.features, history)
     amount = float(tx.amount)
     rule = match_rule({"amount": amount, **history}, rules)
@@ -168,15 +177,18 @@ async def score(state, body, key):
             return {k: v for k, v in event.payload.items() if k not in ("_policy", "_shadow")}
         result, shadow, row, rule = await predict(session, state, tx, fingerprint, started)
 
-    if shadow is not None:
-        try:
-            state.shadow.submit(
-                tx.id, shadow.model_version, artifact(shadow, state.registry), row, float(tx.amount), rule
-            )
-        except Exception:  # noqa: BLE001 - queue failure cannot invalidate a committed score
-            state.shadow.failed()
-    # Only committed events can advance Redis. A retry or the next affected score repairs a missed update.
-    await state.store.lookup(**history_args(tx))
-    async with state.db.transaction() as post:
-        await post.execute(update(ScoringOutbox).where(ScoringOutbox.transaction_id == tx.id).values(projected=True))
+    # Project only committed events. Finish the marker before the shadow worker
+    # updates the same outbox row. On failure the replay path repairs projection.
+    try:
+        await state.store.lookup(**history_args(tx))
+        async with state.db.transaction() as post:
+            await post.execute(MARK_PROJECTED, {"tx_id": tx.id})
+    finally:
+        if shadow is not None:
+            try:
+                state.shadow.submit(
+                    tx.id, shadow.model_version, artifact(shadow, state.registry), row, float(tx.amount), rule
+                )
+            except Exception:  # noqa: BLE001 - queue failure cannot invalidate a committed score
+                state.shadow.failed()
     return result
