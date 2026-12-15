@@ -2,7 +2,7 @@ import secrets
 from datetime import UTC
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -114,9 +114,10 @@ def bounded(request, name, default, maximum):
 
 
 @router.post("/scoring")
-async def scoring(body: ScoreRequest, request: Request):
+async def scoring(body: ScoreRequest, request: Request, response: Response):
     # PostgreSQL JSONB reorders object keys. Emit identical bytes on first delivery and replay.
-    result = await scoring_service.score(ready(request), body, request.state.idempotency_key)
+    result, degraded = await scoring_service.score(ready(request), body, request.state.idempotency_key)
+    response.headers["X-Fraud-Degraded-Mode"] = str(degraded).lower()
     return dict(sorted(result.items()))
 
 

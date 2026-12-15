@@ -98,7 +98,9 @@ def test_registry_and_selective_explanations():
     registry = Registry(BUNDLE)
     row = registry.vector(FEATURES, dict.fromkeys(registry.order[5:], 0))
     assert row.dtype == np.float32 and row.tolist() == [[120, 4, 2001, 110, 16, 0, 0, 0, 0, 0, 0, 0]]
-    assert registry.predict("champion", row) == pytest.approx(0.016230132079695547, abs=1e-7)
+    assert registry.single("champion", row) == pytest.approx(0.016230132079695547, abs=1e-7)
+    assert registry.ensemble["w"] == 0.5
+    assert registry.predict("champion", row) == pytest.approx(registry.blend(row, 0.5, registry.maps)[0], abs=1e-12)
     assert registry.predict("challenger", row) == pytest.approx(0.012187127831527006, abs=1e-7)
     shap = registry.explainers["champion"]
     registry.explainers["champion"] = Mock(wraps=shap)

@@ -11,15 +11,134 @@ from time import perf_counter_ns
 import numpy as np
 
 
+def levels(value):
+    numbers = [int(x) for x in value.split(",")]
+    if len(set(numbers)) != len(numbers) or min(numbers) < 1:
+        raise argparse.ArgumentTypeError("Use distinct positive concurrency levels")
+    return numbers
+
+
+async def disk_client(args):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from http.client import HTTPConnection, HTTPException
+
+    import asyncpg
+
+    db = await asyncpg.connect(os.environ["FRAUD_DATABASE_URL"].replace("postgresql+asyncpg:", "postgresql:"))
+    maximum = int(await db.fetchval("SHOW max_connections"))
+    loop = asyncio.get_running_loop()
+    failed = False
+
+    def worker(conn, level, phase, ids):
+        results = []
+        for i in ids:
+            key = f"disk-{level}-{phase}-{i}"
+            amount = (120, 250, 1500)[i % 3]
+            body = {
+                "external_tx_id": key,
+                "card_uid": "card_" + key,
+                "amount": amount,
+                "tx_timestamp": "2026-12-01T11:00:00Z",
+                "features": {
+                    "TransactionAmt": amount,
+                    "ProductCD": "W",
+                    "card1": 2001,
+                    "addr1": 110,
+                    "P_emaildomain": "gmail.com",
+                },
+            }
+            start = perf_counter_ns()
+            ok = degraded = False
+            try:
+                conn.request(
+                    "POST",
+                    "/v1/scoring",
+                    json.dumps(body).encode("utf-8"),
+                    {"Content-Type": "application/json", "Idempotency-Key": key},
+                )
+                response = conn.getresponse()
+                result = json.loads(response.read())
+                ok = response.status == 200 and bool(result.get("transaction_id"))
+                degraded = response.getheader("X-Fraud-Degraded-Mode") == "true"
+            except (HTTPException, OSError, ValueError):
+                conn.close()
+            results.append(((perf_counter_ns() - start) / 1e6, not ok, degraded))
+        return results
+
+    try:
+        for level in args.concurrency:
+            connections = [HTTPConnection("backend", 8000, timeout=15) for _ in range(level)]
+            try:
+                with ThreadPoolExecutor(max_workers=level) as pool:
+                    for phase, n in (("warm", args.warmup), ("load", args.requests_per_level)):
+                        peak = 0
+                        start = perf_counter_ns()
+                        tasks = asyncio.gather(
+                            *(
+                                loop.run_in_executor(pool, worker, c, level, phase, range(i, n, level))
+                                for i, c in enumerate(connections)
+                            )
+                        )
+                        while not tasks.done():
+                            value = await db.fetchval("""SELECT count(*) FROM pg_stat_activity
+                               WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()""")
+                            peak = max(peak, value)
+                            await asyncio.wait([tasks], timeout=0.005)
+                        elapsed = (perf_counter_ns() - start) / 1e9
+                        records = [item for batch in await tasks for item in batch]
+                        times, errors, degraded = zip(*records, strict=True)
+                        if len(records) != n:
+                            raise ValueError("Incomplete disk workload")
+                        failed |= any(errors)
+                        if phase == "load":
+                            p50, p95, p99 = np.percentile(times, [50, 95, 99])
+                            print(
+                                f"level={level} n={n} rps={n / elapsed:.3f} p50={p50:.3f} p95={p95:.3f} p99={p99:.3f} "
+                                f"errors={sum(errors) * 100 / n:.3f}% degraded={sum(degraded)} db_peak={peak}/{maximum} "
+                                f"pool_limit_reached={peak >= 15}",
+                                flush=True,
+                            )
+                        else:
+                            print("warmup", level, "errors", sum(errors), "degraded", sum(degraded), flush=True)
+            finally:
+                for c in connections:
+                    c.close()
+    finally:
+        await db.close()
+    return int(failed)
+
+
+DISK_CONFIG = """services:
+  postgres:
+    tmpfs: !reset []
+    volumes: !override
+      - pg_disk:/var/lib/postgresql/data
+      - pg_run:/var/run/postgresql
+      - pg_tmp:/tmp
+volumes:
+  pg_disk: {}
+  pg_run: {}
+  pg_tmp: {}
+"""
+
+
 def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--warmup", type=int, default=10)
+    parser.add_argument("--warmup", type=int)
+    parser.add_argument("--concurrency", type=levels, default=[1, 10, 25])
+    parser.add_argument("--requests-per-level", type=int, default=150)
     parser.add_argument("--threshold-ms", type=float, default=40)
-    parser.add_argument("--mode", choices=["asgi", "container"], default="asgi")
+    parser.add_argument("--mode", choices=["asgi", "container", "container-disk-load"], default="asgi")
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args(argv)
+    disk = args.mode == "container-disk-load"
+    if args.warmup is None:
+        args.warmup = 20 if disk else 10
+    if args.requests_per_level < max(args.concurrency) or (disk and args.profile):
+        parser.error("Use enough requests for each level and profile separately")
     if args.samples < 100 or args.runs < 2 or args.warmup < 1:
         parser.error("Require samples >= 100, runs >= 2 and warmup >= 1")
     if not math.isfinite(args.threshold_ms) or not 0 < args.threshold_ms <= 40:
@@ -170,7 +289,11 @@ def container(args):
         return p
 
     files = ["-f", "infra/docker-compose.release.yml"]
+    disk = args.mode == "container-disk-load"
     config = None
+    if disk:
+        config = DISK_CONFIG
+        files.extend(["-f", "-"])
     if args.profile:
         probe = Path(__file__).with_name("latency_probe.py").read_text(encoding="utf-8")
         config = json.dumps({"services": {"backend": {"command": ["python", "-c", probe]}}})
@@ -191,11 +314,27 @@ def container(args):
         up("postgres", "redis")
         if query("SHOW synchronous_commit") != "on":
             raise RuntimeError("Unexpected PostgreSQL durability")
+        if disk:
+            mounts = json.loads(docker("inspect", compose("ps", "-q", "postgres")).stdout)[0]["Mounts"]
+            target = "/var/lib/postgresql/data"
+            wal = compose("exec", "-T", "postgres", "stat", "-f", "-c", "%T", target + "/pg_wal")
+            if (
+                not any(
+                    m["Destination"] == target and m["Type"] == "volume" and m["Name"] == project + "_pg_disk"
+                    for m in mounts
+                )
+                or any(m["Type"] in ("tmpfs", "bind") for m in mounts)
+                or wal in ("tmpfs", "ramfs")
+                or query("SHOW fsync") != "on"
+            ):
+                raise RuntimeError("Expected disk WAL and durable commits")
+            print("PGDATA=volume pg_wal=" + wal + " fsync=on synchronous_commit=on", flush=True)
         compose("run", "--rm", "--no-deps", "backend", "alembic", "-c", "backend/alembic.ini", "upgrade", "head")
         up("backend")
         # Stream the same benchmark into the client container without a bind mount.
         source = "__name__ = 'latency_client'\n" + Path(__file__).read_text(encoding="utf-8")
-        source += "\nsys.exit(network_client(argparse.Namespace(**" + repr(vars(args)) + ")))"
+        client = "asyncio.run(disk_client(args))" if disk else "network_client(args)"
+        source += f"\nargs=argparse.Namespace(**{vars(args)!r})\nsys.exit({client})"
         result = docker(
             "run",
             "--rm",
@@ -207,6 +346,7 @@ def container(args):
             "no-new-privileges:true",
             "--network",
             project + "_default",
+            *(["--env", "FRAUD_DATABASE_URL"] if disk else []),
             "-i",
             tag,
             "python",
@@ -215,8 +355,32 @@ def container(args):
             allowed=(0, 1),
         )
         print(result.stdout, flush=True)
-        if result.stdout.count("p95=") != args.runs * 3:
+        if result.stdout.count("p95=") != (len(args.concurrency) if disk else args.runs * 3):
             raise RuntimeError("Incomplete HTTP benchmark: " + result.stderr[-600:])
+        if disk:
+            n = len(args.concurrency) * (args.warmup + args.requests_per_level)
+            totals = query("""SELECT count(*),count(*)-count(DISTINCT external_tx_id),
+                count(*)-count(DISTINCT idempotency_key) FROM transactions""")
+            print("transactions/duplicate_ids/duplicate_keys", totals, flush=True)
+            if totals != f"{n}|0|0":
+                raise RuntimeError("Disk load identity mismatch")
+            for _ in range(20):
+                counts = query("""SELECT count(*),count(*) FILTER (WHERE projected),
+                    (SELECT count(*) FROM shadow_predictions) FROM scoring_outbox""")
+                if counts.endswith("|" + str(n)):
+                    break
+                time.sleep(0.25)
+            print("outbox/projected/shadow", counts, flush=True)
+            outbox, _, shadows = map(int, counts.split("|"))
+            if outbox != n or shadows != n:
+                raise RuntimeError("Incomplete disk outbox or dropped shadow predictions")
+            if (
+                query("""SELECT count(*) FROM scoring_outbox WHERE NOT projected
+               AND (payload->'_policy'->>'degraded_mode') IS DISTINCT FROM 'true'""")
+                != "0"
+            ):
+                raise RuntimeError("Unexplained projection gap")
+            return result.returncode
         n = (args.samples + args.warmup) * 3 * args.runs
         for _ in range(20):
             counts = query(
@@ -246,7 +410,7 @@ def container(args):
 
 def main():
     args = options()
-    if args.mode == "container":
+    if args.mode in ("container", "container-disk-load"):
         return container(args)
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(root), str(root / "tests")]

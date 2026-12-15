@@ -1,7 +1,7 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
@@ -32,11 +32,12 @@ async def lifespan(app: FastAPI):
             state.registry = Registry(settings.model_artifacts_dir)
             if settings.database_url is not None:
                 db = state.db = Database(settings.database_url.get_secret_value(), pre_ping=False)
+                timeout = settings.redis_timeout_ms / 1000
                 redis = state.redis = Redis.from_url(
-                    settings.redis_url.get_secret_value(), socket_timeout=2, socket_connect_timeout=2
+                    settings.redis_url.get_secret_value(), socket_timeout=timeout, socket_connect_timeout=timeout
                 )
-                state.store = RedisOnlineStore(redis)
-                await state.store.preload()
+                state.store = RedisOnlineStore(redis, timeout_ms=settings.redis_timeout_ms)
+                await state.store.breaker.call(state.store.preload)
                 async with db.transaction() as session:
                     await seed(session, state.registry)
                 shadow = state.shadow = ShadowRunner(db.sessions, state.registry, state.shadow_errors)
@@ -77,8 +78,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state = ready(request)
         async with state.db.session() as session:
             await active(session, state.registry)
-        if not await state.redis.ping():
-            raise HTTPException(503)
+        # Redis is optional during degraded scoring. Do not reset the velocity breaker with PING.
+        if state.store.breaker.state != "CLOSED":
+            return {"status": "degraded"}
         return {"status": "ok"}
 
     app.include_router(router)

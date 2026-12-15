@@ -1,9 +1,12 @@
 """Atomic history lookup for accepted transactions and read-only scoring probes."""
 
+import asyncio
 from decimal import Decimal
 from pathlib import Path
+from time import monotonic
 
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from backend.app.core.idempotency import KEY
 from shared.feature_spec import MICROS, SCHEMA_HASH, load_feature_spec
@@ -21,6 +24,50 @@ def _units(value: Decimal | float, scale: int, maximum: int) -> int:
     return units
 
 
+class CircuitBreaker:
+    """One event loop owns the state. Ignore late completions from a previous generation."""
+
+    def __init__(self, timeout_ms=15, failure_threshold=3, recovery_timeout_sec=10.0):
+        self.timeout = timeout_ms / 1000
+        self.threshold = failure_threshold
+        self.recovery = recovery_timeout_sec
+        self.state = "CLOSED"
+        self.failures = 0
+        self.retry_at = 0.0
+        self.generation = 0
+
+    def _open(self):
+        self.generation += 1
+        self.retry_at = monotonic() + self.recovery
+        self.state = "OPEN"
+
+    async def call(self, operation, **kwargs):
+        if self.state == "HALF_OPEN":
+            return None
+        if self.state == "OPEN":
+            if monotonic() < self.retry_at:
+                return None
+            self.state = "HALF_OPEN"
+        generation = self.generation
+        try:
+            async with asyncio.timeout(self.timeout):
+                result = await operation(**kwargs)
+        except (RedisError, OSError, TimeoutError):
+            if self.generation == generation:
+                self.failures += 1
+                if self.state == "HALF_OPEN" or self.failures >= self.threshold:
+                    self._open()
+            return None
+        except BaseException:
+            if self.generation == generation and self.state == "HALF_OPEN":
+                self._open()
+            raise
+        if generation == self.generation:
+            self.failures = 0
+            self.state = "CLOSED"
+        return result
+
+
 class RedisOnlineStore:
     """Share the Redis pool across tasks. Ingest committed history in event-time order.
 
@@ -28,7 +75,8 @@ class RedisOnlineStore:
     expires after the retention horizon. The database owns durable transaction identity.
     """
 
-    def __init__(self, client: Redis, *, schema_hash: str = SCHEMA_HASH) -> None:
+    def __init__(self, client: Redis, *, schema_hash: str = SCHEMA_HASH, timeout_ms: int = 15) -> None:
+        self.breaker = CircuitBreaker(timeout_ms)
         spec = load_feature_spec(schema_hash)
         self._columns = spec.model_columns
         self._windows = (spec.hour * MICROS, spec.day * MICROS, spec.week * MICROS, spec.std_floor)
@@ -36,6 +84,12 @@ class RedisOnlineStore:
         # redis-py retries EVALSHA after SCRIPT LOAD on NOSCRIPT.
         self._client = client
         self._script = client.register_script(source)
+
+    def neutral(self):
+        return dict.fromkeys(self._columns, 0.0)
+
+    async def velocity(self, **kwargs):
+        return await self.breaker.call(self.lookup, **kwargs)
 
     async def preload(self) -> None:
         await self._client.script_load(self._script.script)

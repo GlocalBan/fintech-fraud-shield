@@ -1,4 +1,65 @@
-# Fraud scoring model card · WAVE_06 / PR-08
+# Fraud scoring model card · WAVE_07 / PR-09
+
+**Release v1.2 candidate · DualONNX** uses the two resident IEEE-CIS graphs with equal weights. Stage 5 accepts the improvement in high-amount calibration. The loss comparison against rc1 is unfavorable. Production load approval remains open because velocity fell back under concurrency. See the [disk-WAL results](../03-performance/latency-benchmark-report.md).
+
+## Selection and eligibility
+
+The primary v1.1.0-rc1 LightGBM underestimated risk at USD 500 and above. Its mean probability divided by observed fraud was 0.758644. The selected blend raises the ratio to 0.794487, still about 20.55% low. The model increases overall simulated loss by USD 518.938 and high-amount loss by USD 959.990. It saves USD 35,956.100 against Logistic and USD 225,703.304 against approving everything. The 1,000-resample paired PR-AUC gain versus Logistic has 95% interval [0.108330, 0.132382]. This interval does not demonstrate superiority over the previous champion.
+
+The model gate requires the primary comparison with Logistic, both financial baselines, action limits, scalar/vector parity, ONNX parity and an improvement in either high-amount calibration or loss against rc1. We also checked slice bounds and the 0.5 ms inference budget. REVIEW is 19.001% against a 20% ceiling. BLOCK is 0.711% within 0.01–5%. The model-only comparison uses frozen v1.1 action costs. Operational overrides for degraded velocity, bursts and cold starts are evaluated separately in service tests. They can increase actual review volume.
+
+Reused the frozen v1.1 native estimators. For each dataset, fit two calibration families on early Validation with three weighting schemes each (unweighted, log1p amount and square-root amount). Compare all 36 pairs across 11 weights on later Validation after the inner embargo. Recreate the rc1 comparator on early Validation to avoid reusing its later labels. Select minimum loss among candidates improving high-amount bias toward one. Break ties by the smaller absolute bias error. Refit chosen maps on Validation and freeze both datasets before scoring. The experiment reused earlier evaluation periods and needs a later independent cohort.
+
+| Dataset | Early / late rows | Embargo (s) | LightGBM | XGBoost | w | Val bias rc1 → blend | Val loss rc1 → blend |
+|---|---:|---:|---|---|---:|---:|---:|
+| ieee-cis | 32,231 / 40,380 | 259,200 | sigmoid/sqrt | isotonic/sqrt | 0.5 | 0.690005 → 0.778238 | 112,061.504 → 110,194.862 |
+| ulb | 8,682 / 17,239 | 3,600 | sigmoid/sqrt | isotonic/unweighted | 0.5 | 0.916471 → 0.957721 | 2,399.772 → 1,622.590 |
+
+Selection SHA-256 `843bb4bc8850da5afdf58dc1a8c6cabb39e837ca2e6c09e11804b85002a9d7ba`. The lock also pins the parent models and validation grid.
+
+## Single-pass Holdout
+
+| Dataset | Model | PR-AUC [95% CI] | Top 100 | v1.1 loss | A / R / B (%) | Brier | ECE |
+|---|---|---:|---:|---:|---|---:|---:|
+| ieee-cis | rc1 | 0.200393 [0.187151, 0.214534] | 74% | 243,386.978 | 81.379 / 17.880 / 0.742 | 0.030509 | 0.002090 |
+| ieee-cis | blend | 0.202020 [0.188686, 0.217214] | 76% | 243,905.916 | 80.288 / 19.001 / 0.711 | 0.030547 | 0.004376 |
+| ieee-cis | Logistic | 0.082349 [0.078323, 0.086597] | 36% | 279,862.016 | 81.014 / 18.049 / 0.937 | 0.032873 | 0.005890 |
+| ulb | rc1 | 0.034286 [0.021487, 0.047473] | 7% | 4,806.584 | 99.583 / 0.396 / 0.021 | 0.001177 | 0.000228 |
+| ulb | blend | 0.747297 [0.618412, 0.849452] | 40% | 3,334.110 | 99.663 / 0.314 / 0.023 | 0.000684 | 0.000813 |
+| ulb | Logistic | 0.735514 [0.614584, 0.845678] | 40% | 4,136.326 | 99.618 / 0.323 / 0.059 | 0.000973 | 0.000823 |
+
+IEEE-CIS uses 88,581 rows and Card Precision@100 by maximum score per card_uid proxy, with a hit for any fraud on the card. ULB has 42,724 rows and uses transaction Precision@100 because no card_uid exists. ULB Amount is treated numerically as USD-equivalent without FX conversion. Its high-amount bias moves farther from one and the paired PR-AUC interval against Logistic includes zero. ULB is a separate stress model. rc1 and Logistic use raw ranks for continuity with the earlier benchmark. Blend ranks use combined calibrated probabilities. Intervals use the same transaction-level resamples within each dataset, without clustering by card.
+
+| Dataset | Amount | Rows | Bias rc1 → blend | v1.1 loss rc1 → blend |
+|---|---|---:|---:|---:|
+| ieee-cis | [0,25) | 6,548 | 0.912241 → 0.985095 | 7,674.988 → 7,741.836 |
+| ieee-cis | [25,100) | 45,725 | 0.993018 → 1.052959 | 58,904.774 → 58,377.054 |
+| ieee-cis | [100,500) | 32,558 | 1.232092 → 1.296000 | 125,878.552 → 125,898.372 |
+| ieee-cis | [500,∞) | 3,750 | 0.758644 → 0.794487 | 50,928.664 → 51,888.654 |
+| ulb | [0,25) | 24,727 | 0.704023 → 0.746528 | 91.790 → 91.790 |
+| ulb | [25,100) | 10,929 | 1.058236 → 0.941916 | 484.730 → 162.970 |
+| ulb | [100,500) | 5,972 | 0.900713 → 0.846322 | 1,643.788 → 823.060 |
+| ulb | [500,∞) | 1,096 | 0.930895 → 0.885567 | 2,586.276 → 2,256.290 |
+
+## Serving and reproduction
+
+Maximum calibrated blend difference against native over 88,581 rows was 3.760002e-7. Both graphs plus mappings took 0.0798 ms median and 0.097615 ms p95 on 1,000 individual calls. Calibration runs once per component. Metadata binds both graph digests, validation lock, weight, portable mappings and gate checks. The registry uses a distinct DualONNX identity. Retain the previous bundle for rollback. Existing databases require explicit registration of the new identity before routing traffic. The XGBoost shadow still records its standalone score asynchronously. Selective TreeSHAP on REVIEW/BLOCK attributes the LightGBM component only. The policy audit records that scope.
+
+Run once in a fresh experiment with the trusted v1.1 selection, feature data and bundle. Preserve original locks and results. The replay consumes the cached chronological scores. Use the main environment with the ML and drift groups.
+
+```powershell
+python -m ml.src.evaluate_v1_2 lock
+$digest = (Get-FileHash ml/data/processed/policy_v12.lock.joblib -Algorithm SHA256).Hash.ToLowerInvariant()
+python -m ml.src.evaluate_v1_2 score $digest
+python -m ml.src.pack_serving
+python -m ml.src.drift_monitor --replay
+```
+
+See the [chronological drift report](drift-report.md) for all four windows.
+
+---
+
+## Historical baseline · WAVE_06 / PR-08
 
 **Stage 5 — PROMOTE_CHAMPION** for the preassigned IEEE-CIS LightGBM. The independent Stage 6 latency gate remains on hold. No production rollout or model-role swap was performed.
 

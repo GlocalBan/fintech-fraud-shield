@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     require_admin_token: bool = False
     admin_token: SecretStr | None = None
     database_url: SecretStr | None = None
+    redis_timeout_ms: int = Field(default=15, gt=0, le=10000)
     redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
     model_artifacts_dir: Path = Field(default=ROOT / "ml/artifacts", validation_alias="MODEL_ARTIFACTS_DIR")
 

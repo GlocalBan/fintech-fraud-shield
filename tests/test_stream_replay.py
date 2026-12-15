@@ -160,4 +160,4 @@ async def test_live_replay(streaming, tmp_path):
         report = path.read_text(encoding="utf-8")
         assert result["promotion_status"] in report and "log1p" in report
         if os.getenv("WRITE_DRILL_REPORT") == "1":
-            (ROOT / "docs/04-ml-reports/drift-report.md").write_text(report, encoding="utf-8", newline="\n")
+            (ROOT / "docs/04-ml-reports/live-drift-report.md").write_text(report, encoding="utf-8", newline="\n")

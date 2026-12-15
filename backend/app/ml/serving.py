@@ -8,6 +8,7 @@ import joblib  # type: ignore[import-untyped]
 import numpy as np
 import onnxruntime as ort  # type: ignore[import-untyped]
 
+from backend.app.ml.portable import Isotonic, ProbabilityMap
 from shared.feature_spec import SCHEMA_HASH, load_feature_spec
 
 ROLES = ("champion", "challenger")
@@ -56,6 +57,23 @@ class Registry:
             self.sessions[role] = session
             self.uris[role] = f"{role}.onnx#{sha256(data).hexdigest()}"
         self.calibrators = joblib.load(directory / "calibrator.joblib")
+        self.ensemble = self.meta.get("blend_v12")
+        self.maps: dict[str, Isotonic | ProbabilityMap] = {}
+        if self.ensemble is not None:
+            config = self.ensemble
+            if config["graphs"] != self.uris or not 0 <= config["w"] <= 1 or not all(config["checks"].values()):
+                raise ValueError("Invalid blend bundle")
+            for role in ROLES:
+                params = config["maps"][role]
+                if params["name"] == "sigmoid":
+                    self.maps[role] = ProbabilityMap(params["slope"], params["intercept"])
+                elif params["name"] == "isotonic":
+                    self.maps[role] = Isotonic(np.asarray(params["x"]), np.asarray(params["y"]), params["gain"])
+                else:
+                    raise ValueError("Unsupported blend calibrator")
+            # A deployment with the old registry must explicitly enroll the new model identity.
+            key = sha256(json.dumps(config, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
+            self.uris["champion"] = "metadata.json#" + key
         shap = joblib.load(directory / "shap_explainer.joblib")
         self.explainers = shap if isinstance(shap, dict) else {"champion": shap}
         if "challenger" not in self.explainers and (directory / "runtime/metadata.json").exists():
@@ -82,7 +100,32 @@ class Registry:
             raise ValueError("Invalid model vector")
         return row
 
+    def blend(self, row, weight, maps):
+        if not 0 <= weight <= 1:
+            raise ValueError("Invalid blend weight")
+        p = []
+        for role in ROLES:
+            raw = self.sessions[role].run([self.meta["onnx_output_name"]], {self.meta["onnx_input_name"]: row})[0][:, 1]
+            if not np.all((raw >= 0) & (raw <= 1)):
+                raise ValueError("Invalid ONNX probability")
+            calibrated = maps[role].predict(raw.astype(float))
+            if not np.all((calibrated >= 0) & (calibrated <= 1)):
+                raise ValueError("Invalid blend calibration")
+            p.append(calibrated)
+        return weight * p[0] + (1 - weight) * p[1]
+
+    def primary_scores(self, rows):
+        if self.ensemble is not None:
+            return self.blend(rows, self.ensemble["w"], self.maps)
+        raw = self.sessions["champion"].run(None, {"features": rows})[0][:, 1].astype(float)
+        return self.calibrators["champion"].predict(raw)
+
     def predict(self, role, row):
+        if role == "champion" and self.ensemble is not None:
+            return float(self.primary_scores(row)[0])
+        return self.single(role, row)
+
+    def single(self, role, row):
         raw = self.sessions[role].run([self.meta["onnx_output_name"]], {self.meta["onnx_input_name"]: row})[0]
         if not np.isfinite(raw).all() or not 0 <= raw[0, 1] <= 1:
             raise ValueError("Invalid raw probability")

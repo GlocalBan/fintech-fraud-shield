@@ -17,6 +17,17 @@ from ml.src.reference import load_reference
 from shared.feature_spec import ROOT, SCHEMA_HASH, load_feature_spec
 
 
+def chronological_windows(times):
+    ts = np.asarray(times, dtype=np.float64)
+    if ts.ndim != 1 or not ts.size or not np.isfinite(ts).all() or np.any(np.diff(ts) < 0):
+        raise ValueError("Ordered event times required")
+    cuts = np.linspace(ts[0], ts[-1] + 1, 5)[1:-1]
+    windows = np.split(np.arange(len(ts)), np.searchsorted(ts, cuts))
+    if any(not len(w) for w in windows):
+        raise ValueError("Empty drift window")
+    return windows
+
+
 def amount_metrics(reference, current):
     os.environ.setdefault("DO_NOT_TRACK", "1")
     from evidently import DataDefinition, Dataset, Report  # type: ignore[import-untyped]
@@ -179,31 +190,114 @@ async def run(db, path: Path, source="Latest consumed window"):
         ).all()
     if not rows or any(vector is None or event["schema_hash"] != SCHEMA_HASH for event, vector in rows):
         raise ValueError("Expected consumed events with matching scoring-time snapshots")
-    arm = meta["champion_family"] + "-" + registry.uris["champion"].split("#")[1][:16]
+    family = "DualONNX" if registry.ensemble is not None else meta["champion_family"]
+    arm = family + "-" + registry.uris["champion"].split("#")[1][:16]
     if any(event["model_version"] != arm for event, _ in rows):
         raise ValueError("Window requires a matching single-model baseline")
     reference = load_reference(bundle)
-    raw = (
-        registry.sessions["champion"].run(None, {"features": reference.astype(np.float32)})[0][:, 1].astype(np.float64)
-    )
     result = compare(
         meta,
         reference,
         np.asarray([v for _, v in rows], dtype=float),
-        registry.calibrators["champion"].predict(raw),
+        registry.primary_scores(reference.astype(np.float32)),
         np.array([e["calibrated_prob"] for e, _ in rows]),
     )
     path.write_text(render(result, source), encoding="utf-8", newline="\n")
     return result
 
 
+def replay():
+    """Compare elapsed-time windows to a fixed, earlier validation reference."""
+    from backend.app.ml.serving import Registry
+    from ml.src.evaluate_v1_2 import LOCK, RESULT, base, digest
+
+    evidence = json.loads(RESULT.read_text(encoding="utf-8"))
+    registry = Registry(base.BUNDLE / "runtime")
+    replay_path = base.DATA / "replay_v12.npz"
+    if digest(LOCK) != evidence["lock_sha256"] or digest(replay_path) != evidence["replay_sha256"]:
+        raise ValueError("Replay checksum mismatch")
+    if evidence["holdout"]["ieee-cis"]["activate_blend"] != (registry.ensemble is not None):
+        raise ValueError("Mismatched primary model")
+    current = load_reference(base.BUNDLE)
+    with np.load(replay_path, allow_pickle=False) as cached:
+        ts, prob = cached["time"], cached["prob"]
+    if len(ts) != len(current) or len(prob) != len(ts):
+        raise ValueError("Unaligned replay")
+    x, _, _, time, _, val, _ = base.partition("ieee-cis", holdout=False)
+    ref_idx = val[time[val] >= time[val[len(val) // 2]]]
+    if time[ref_idx].max() + base.CONFIG["embargo_sec"]["ieee-cis"] > ts.min():
+        raise ValueError("Replay overlaps reference")
+    ref = x[ref_idx]
+    scores = registry.primary_scores(ref)
+    identity = amount_metrics(current[:, 0].astype(np.float32), current[:, 0])
+    if identity != (0.0, 1.0):
+        raise ValueError("Identity check failed")
+    window_results = []
+    for i, indices in enumerate(chronological_windows(ts), 1):
+        result = compare(registry.meta, ref, current[indices], scores, prob[indices])
+        result.update(window=i, start=int(ts[indices[0]]), end=int(ts[indices[-1]]))
+        window_results.append(result)
+    base.save_json(base.DATA / "drift_v12.json", window_results)
+    lines = [
+        "# IEEE-CIS chronological replay · Release v1.2",
+        "",
+        f"Primary **{registry.meta['release_v12']['primary']}** · policy_version `1.1` · {registry.meta['promotion_status']} · non_gating_while_hold = false.",
+        "",
+        f"All {len(ts):,} held-out events, in four equal elapsed-time intervals. Tied timestamps stay together. Observed first and last seconds are shown. The fixed reference is the later Validation subwindow ({len(ref):,} rows). The gap before Holdout is {int(ts.min() - time[ref_idx].max()):,} s.",
+        "",
+        "The replay uses cached scores from the locked pass and manifest-verified USD feature vectors. Reference scores use the corresponding serving bundle. This is offline distribution monitoring. The internal live-stream test uses a separate report.",
+        "",
+        f"Frozen 12-column schema `{SCHEMA_HASH}`. Float32 vs float64 amount identity on the full reference file gave PSI = {identity[0]:.1f}, KS p = {identity[1]:.1f}.",
+        "",
+        "| Window | Event seconds | Rows | Schema | Max missing delta (pp) | Max velocity KS | Max zero-rate delta (pp) | log1p(amount) PSI | Amount KS p | Score KS |",
+        "|---|---|---:|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in window_results:
+        miss = max(map(abs, r["missing_delta"].values()))
+        cold = max(map(abs, r["cold_start_delta"].values()))
+        ks = max(r["velocity_ks"].values())
+        lines.append(
+            f"| W{r['window']} | {r['start']}..{r['end']} | {r['current_rows']:,} | PASS | {100 * miss:.4f} | {ks:.6f} | {100 * cold:.4f} | {r['amount_psi']:.6f} | {r['amount_ks_p']:.4g} | {r['score_ks']:.6f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "Missingness includes imputation sentinels. Maxima are absolute. Zero velocity includes legitimate cold starts. Amount PSI uses fixed log1p reference deciles with ties merged and a 1e-6 probability floor. KS is the two-sample statistic except for the Evidently amount p-value. Score KS is informational and cannot establish fraud accuracy.",
+            "",
+            "## Per-feature trajectory",
+            "",
+            "Deltas are current minus reference in percentage points. Each velocity cell shows KS / zero-rate delta.",
+            "",
+            "| Feature | W1 | W2 | W3 | W4 |",
+            "|---|---:|---:|---:|---:|",
+        ]
+    )
+    for key in registry.order:
+        values = []
+        for r in window_results:
+            if key in r["velocity_ks"]:
+                values.append(f"{r['velocity_ks'][key]:.5f} / {100 * r['cold_start_delta'][key]:+.3f}")
+            else:
+                values.append(f"{100 * r['missing_delta'][key]:+.3f}")
+        lines.append(f"| {key} | " + " | ".join(values) + " |")
+    (ROOT / "docs/04-ml-reports/drift-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    print("\n".join(lines[:15]))
+
+
 async def main():
     db = database()
     try:
-        await run(db, ROOT / "docs/04-ml-reports/drift-report.md")
+        await run(db, ROOT / "docs/04-ml-reports/live-drift-report.md")
     finally:
         await db.dispose()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--replay", action="store_true")
+    if parser.parse_args().replay:
+        replay()
+    else:
+        asyncio.run(main())

@@ -16,7 +16,8 @@ class ShadowRunner:
         self.sessions = async_session_factory
         self.registry = registry
         self.counter = counter
-        self.queue: asyncio.Queue = asyncio.Queue(maxsize=64)
+        # Absorb the bounded release burst without allowing unbounded background work.
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=512)
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shadow")
         self.worker = asyncio.create_task(self.run())
 
@@ -58,7 +59,7 @@ class ShadowRunner:
 
     async def close(self):
         try:
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(8):
                 await self.queue.join()
         except TimeoutError:
             while not self.queue.empty():

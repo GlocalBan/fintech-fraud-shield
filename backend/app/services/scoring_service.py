@@ -6,12 +6,12 @@ from time import perf_counter
 from typing import cast
 
 from fastapi import HTTPException
-from sqlalchemy import Table, bindparam, false, func, or_, select, update
+from sqlalchemy import Table, bindparam, false, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import FraudPrediction, ReviewCase, RiskRule, ScoringOutbox, Transaction
 from backend.app.services.model_service import MODEL_REVISION, artifact, policy_audit, scoring_models
-from backend.app.services.rule_engine import match_rule
+from backend.app.services.rule_engine import guard_reason, match_rule
 from shared.feature_spec import SCHEMA_HASH
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -55,8 +55,10 @@ async def project(session, store, condition):
         .with_for_update(of=ScoringOutbox)
     )
     for event, tx in (await session.execute(pending)).all():
-        await store.lookup(**history_args(tx))
+        if await store.velocity(**history_args(tx)) is None:
+            return False
         event.projected = True
+    return True
 
 
 async def projected_history(session, store, tx):
@@ -87,10 +89,14 @@ async def projected_history(session, store, tx):
             ).where(*past)
         )
     ).one()
-    if expected[4]:
-        await project(session, store, affected)
+    ruleset = [{**r, "all": r["predicates"]} for r in expected[5] or []]
+    fallback = (store.neutral(), ruleset, expected[6], True)
+    if expected[4] and not await project(session, store, affected):
+        return fallback
     keys = ("card_tx_count_1h", "card_tx_count_24h", "device_tx_count_1h", "device_tx_count_24h")
-    history = await store.lookup(**history_args(tx), read_only=True)
+    history = await store.velocity(**history_args(tx), read_only=True)
+    if history is None:
+        return fallback
     if tuple(history[k] for k in keys) != expected[:4]:
         # Bound inline recovery. Larger or inconsistent projections require an offline rebuild.
         if expected[1] + expected[3] > 1000:
@@ -99,15 +105,18 @@ async def projected_history(session, store, tx):
             select(Transaction).where(*past).order_by(Transaction.tx_timestamp, Transaction.id)
         )
         for prior in rows:
-            await store.lookup(**history_args(prior))
-        history = await store.lookup(**history_args(tx), read_only=True)
+            if await store.velocity(**history_args(prior)) is None:
+                return fallback
+        history = await store.velocity(**history_args(tx), read_only=True)
+        if history is None:
+            return fallback
         if tuple(history[k] for k in keys) != expected[:4]:
             raise HTTPException(503)
-    return history, [{**r, "all": r["predicates"]} for r in expected[5] or []], expected[6]
+    return history, ruleset, expected[6], False
 
 
 async def predict(session, state, tx, fingerprint, started):
-    history, rules, revision = await projected_history(session, state.store, tx)
+    history, rules, revision, degraded = await projected_history(session, state.store, tx)
     models = await scoring_models(session, state.registry, revision)
     current, role, shadow = models.champion, models.role, models.challenger
     row = state.registry.vector(tx.features, history)
@@ -115,6 +124,12 @@ async def predict(session, state, tx, fingerprint, started):
     rule = match_rule({"amount": amount, **history}, rules)
     prob = state.registry.predict(role, row)
     audit = policy_audit(prob, amount, rule)
+    if role == "champion" and state.registry.ensemble is not None:
+        audit.update(blend_weight=state.registry.ensemble["w"], explanation_component="LightGBM")
+    guard = guard_reason(amount, history, degraded)
+    audit.update(degraded_mode=degraded, guard=guard)
+    if guard and audit["action"] == "APPROVE":
+        audit["action"] = "REVIEW"
     action = audit["action"]
     reasons = state.registry.reasons(role, row, action)
     result = {
@@ -143,7 +158,7 @@ async def predict(session, state, tx, fingerprint, started):
         .values(transaction_id=tx.id, request_hash=fingerprint, payload={**result, "_policy": audit})
         .add_cte(*writes)
     )
-    return result, shadow, row, rule
+    return result, shadow, row, rule, degraded
 
 
 async def score(state, body, key):
@@ -172,17 +187,29 @@ async def score(state, body, key):
             )
             if event is None or event.request_hash != fingerprint:
                 raise HTTPException(409)
+            degraded = bool(event.payload.get("_policy", {}).get("degraded_mode"))
             if not event.projected:
-                await project(session, state.store, Transaction.id == event.transaction_id)
-            return {k: v for k, v in event.payload.items() if k not in ("_policy", "_shadow")}
-        result, shadow, row, rule = await predict(session, state, tx, fingerprint, started)
+                repaired = await project(session, state.store, Transaction.id == event.transaction_id)
+                degraded = degraded or not repaired
+            return {k: v for k, v in event.payload.items() if k not in ("_policy", "_shadow")}, degraded
+        result, shadow, row, rule, degraded = await predict(session, state, tx, fingerprint, started)
 
     # Project only committed events. Finish the marker before the shadow worker
     # updates the same outbox row. On failure the replay path repairs projection.
     try:
-        await state.store.lookup(**history_args(tx))
-        async with state.db.transaction() as post:
-            await post.execute(MARK_PROJECTED, {"tx_id": tx.id})
+        if not degraded:
+            degraded = await state.store.velocity(**history_args(tx)) is None
+            async with state.db.transaction() as post:
+                if degraded:
+                    # TX1 already committed a decision with valid history. Preserve it on retry.
+                    await post.execute(
+                        text("""UPDATE scoring_outbox SET payload =
+                           jsonb_set(payload, '{_policy,degraded_mode}', 'true'::jsonb)
+                           WHERE transaction_id=:tx_id"""),
+                        {"tx_id": tx.id},
+                    )
+                else:
+                    await post.execute(MARK_PROJECTED, {"tx_id": tx.id})
     finally:
         if shadow is not None:
             try:
@@ -191,4 +218,4 @@ async def score(state, body, key):
                 )
             except Exception:  # noqa: BLE001 - queue failure cannot invalidate a committed score
                 state.shadow.failed()
-    return result
+    return result, degraded

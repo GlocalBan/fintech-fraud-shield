@@ -1,4 +1,51 @@
-# WAVE_06.5 · PR-08.1 · Scoring latency
+# WAVE_07 · PR-09 · Release v1.2 load and recovery
+
+**Local sequential SLA passes. Concurrent full-feature serving remains unverified.** The final PostgreSQL disk run returned zero HTTP errors, yet every measured request at levels 10 and 25 used degraded mode. These two rates describe fallback capacity. Do not use them to size normal scoring.
+
+## Disk-backed PostgreSQL
+
+```powershell
+python scripts/benchmark_latency.py --mode container-disk-load --concurrency 1,10,25 --requests-per-level 150 --warmup 20
+```
+
+The separate HTTP client uses persistent connections on the Docker bridge against `POST /v1/scoring`. Each worker issues sequential requests with fresh IDs and cards. Amounts cycle through USD 120, 250 and 1,500. Levels run in order without resetting the breaker. Each level has 20 warmups and 150 measured requests. RPS includes the entire batch elapsed time. Latencies include response decoding. HTTP error rate and the degraded header are counted separately.
+
+The benchmark override replaces PostgreSQL tmpfs with project-local named volumes, checks the data mount and inspects the filesystem under pg_wal. Docker reported ext2/ext3, fsync on and synchronous_commit on. This measures the Docker VM disk, with no evidence of physical host power-loss protection. The standard release file retains ephemeral storage. All benchmark stacks are disposable.
+
+| Concurrency | RPS | p50 ms | p95 ms | p99 ms | HTTP error | Degraded / 150 | DB connections peak / max | API pool at limit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | 52.488 | 19.011 | 22.191 | 24.621 | 0% | 0 | 2 / 100 | No |
+| 10 | 122.343 | 77.383 | 114.684 | 120.877 | 0% | 150 | 11 / 100 | No |
+| 25 | 133.500 | 178.225 | 245.919 | 285.345 | 0% | 150 | 15 / 100 | Yes |
+
+Warmup degraded counts were 0, 18 and 20. The 10-second cooldown can span multiple levels. The sampler counts other client backends in pg_stat_activity. Reaching the 5 + 10 API pool limit is an indicator, not a measurement of pool wait. The database remained below its connection ceiling. The 40 ms threshold applies to the sequential regression suite.
+
+All 510 transactions had distinct IDs and keys. All 510 had outbox records and shadow predictions. 172 were projected. The 338 pending markers were flagged degraded. The run used new cards, so later affected-card activity did not repair them before teardown. Backfill pending entries before depending on complete velocity history. A queue absorbs a finite burst and cannot guarantee sustained throughput.
+
+### Earlier measurements and saturation
+
+The first implementation on the pre-blend bundle returned p95 of 21.922 / 142.038 / 288.307 ms at 1 / 10 / 25 with 0 / 0 / 129 measured degraded responses and 309 of 510 shadow rows. The first DualONNX run with the old 64-entry queue returned p95 of 21.331 / 133.532 / 307.508 ms, 0 / 0 / 6 degraded responses, 503 projected and 315 shadow predictions. All had zero HTTP errors. A deterministic backlog test reproduced the 64-entry limit. The final queue is bounded at 512, with an eight-second shutdown drain budget. The disk gate now checks for missing shadow rows and unexplained projection gaps. It leaves HTTP success and degraded-mode rates separately visible.
+
+## Redis outage
+
+The default velocity budget is 15 ms per operation, with three consecutive failures opening the breaker and a single probe after ten seconds. In an isolated release stack, stopping Redis produced four HTTP 200 REVIEW responses for four USD 250 transactions with `X-Fraud-Degraded-Mode: true`, four review cases and four pending projections. After restart and cooldown the next request on the same card returned header false and all five rows were projected. Injected timeout and disconnect tests measured open-circuit bypass at 0.0077 and 0.0066 ms.
+
+## Sequential regression
+
+| Topology | Run | APPROVE | REVIEW | BLOCK |
+|---|---:|---:|---:|---:|
+| Container | 1 | 15.209 | 15.000 | 14.701 |
+| Container | 2 | 14.191 | 13.565 | 15.266 |
+| Container | 3 | 12.909 | 14.294 | 14.154 |
+| Host ASGI | 1 | 25.608 | 36.448 | 26.412 |
+| Host ASGI | 2 | 25.758 | 35.387 | 27.528 |
+| Host ASGI | 3 | 27.030 | 26.063 | 26.013 |
+
+All values are p95 milliseconds. Both commands used 100 samples, 3 runs, 10 warmups and threshold 40 ms, exit 0. The release run retained 990 outbox, projection and shadow rows. The preceding smaller-queue build also passed with maxima 15.712 and 32.402 ms. All owned containers, volumes and networks were removed.
+
+---
+
+## Historical WAVE_06.5 · PR-08.1 · Scoring latency
 
 **Local SLA gate PASS.** All nine uninstrumented p95 values per topology are strictly below 40 ms. Release HTTP peaks at 15.580 ms and host ASGI at 27.300 ms. The baseline at commit `c8718f8` also passed. This run did not reproduce the 51–80 ms host measurements from WAVE_05.5.
 

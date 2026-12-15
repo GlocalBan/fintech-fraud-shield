@@ -263,7 +263,13 @@ async def test_projection_repair(live, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(state.store, "lookup", offline)
-        check(await post(client, "pending"), "post", "/v1/scoring", 503)
+        response = await post(client, "pending")
+        check(response, "post", "/v1/scoring", 200)
+        assert response.headers["X-Fraud-Degraded-Mode"] == "true"
+        async with state.db.session() as session:
+            assert (
+                await session.execute(text("SELECT projected,payload->'_policy'->'degraded_mode' FROM scoring_outbox"))
+            ).one() == (False, True)
     assert (await counts(state))[:2] == (1, 1)
     check(await post(client, "pending"), "post", "/v1/scoring", 200)
     assert await state.redis.zcard("{velocity}:card:card_pending") == 1

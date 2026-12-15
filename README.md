@@ -2,7 +2,7 @@
 
 Fintech Fraud Shield chấm điểm rủi ro gian lận theo thời gian thực. `POST /v1/scoring` nhận giao dịch và `Idempotency-Key`, trả về `APPROVE`, `REVIEW` hoặc `BLOCK` cùng xác suất đã hiệu chỉnh, phiên bản model và độ trễ. Hệ thống giảm thời gian chờ bằng cách chạy Challenger bất đồng bộ và chỉ tính TreeSHAP khi cần giải thích quyết định.
 
-**WAVE_06.5 / PR-08.1 · Stage 5 PROMOTE_CHAMPION · Stage 6 đạt SLA cục bộ.** Với policy v1.1 trên IEEE-CIS, LightGBM giảm chi phí mô phỏng 36.475,038 USD so với Logistic. Trên ULB, LightGBM có chi phí cao hơn Logistic. [Benchmark Stage 6](docs/03-performance/latency-benchmark-report.md) đạt 9/9 p95 dưới 40 ms trên mỗi topology. Mức cao nhất là 15,580 ms với Release HTTP và 27,300 ms với ASGI. Đây là kết quả tuần tự trên stack tạm thời. Xem [model card](docs/04-ml-reports/model-card.md).
+**WAVE_07 / PR-09 · Ứng viên v1.2.** DualONNX cải thiện bias nhóm từ 500 USD trên IEEE-CIS từ 0,7586 lên 0,7945. Chi phí mô phỏng tăng 518,938 USD so với rc1. [Benchmark tuần tự](docs/03-performance/latency-benchmark-report.md) đạt 18/18 p95 dưới 40 ms. **Chưa duyệt tải đồng thời production** vì toàn bộ mẫu đo ở concurrency 10 và 25 trong lần chạy cuối đều chuyển sang degraded mode. Xem [model card](docs/04-ml-reports/model-card.md).
 
 ## Kiến trúc và luồng dữ liệu
 
@@ -14,7 +14,7 @@ ULB      -> stress test riêng
 
 Online
 FastAPI -> kiểm tra request + idempotency -> PostgreSQL transaction + khóa card/device
-        -> Redis Lua (lịch sử đã commit) -> champion.onnx -> calibration -> Rule Engine
+        -> Redis Lua (lịch sử đã commit) -> champion.onnx + challenger.onnx -> calibration -> blend -> Rule Engine
         -> TreeSHAP nếu REVIEW/BLOCK -> PostgreSQL COMMIT
                                       |-> Redis projection -> phản hồi scoring
                                       |-> hàng đợi async -> challenger.onnx -> shadow_predictions
@@ -100,6 +100,7 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 | WAVE_05.5 / PR-07.1 | Remediation | Lease có thời hạn, xác nhận ACK theo token, image worker riêng và drift float64 có manifest. Stage 5 ở trạng thái HOLD tại PR-07.1. |
 | WAVE_06 / PR-08 | Stage 5 PASS | Khóa calibrator trên Validation, kiểm tra bias theo số tiền, Card Precision@100 và guardrails. Stage 6 PERF_HOLD tại PR-08. |
 | WAVE_06.5 / PR-08.1 | Stage 6 PASS cục bộ | Giảm từ 5 xuống 4 câu SQL khi cache nóng. Giữ đồng bộ WAL cho cả hai transaction. |
+| WAVE_07 / PR-09 | Ứng viên v1.2 | DualONNX, Redis circuit breaker, Disk-WAL, 4 kịch bản hành vi và [drift replay](docs/04-ml-reports/drift-report.md). |
 
 ## Cài đặt và kiểm thử
 
@@ -132,7 +133,12 @@ uv run --locked --all-groups python -m ml.src.export_onnx
 uv run --locked --all-groups python -m ml.src.evaluate_policy_v1_1 lock
 $digest = (Get-FileHash ml/data/processed/policy_v11.lock.joblib -Algorithm SHA256).Hash.ToLowerInvariant()
 uv run --locked --all-groups python -m ml.src.evaluate_policy_v1_1 score $digest
+# Với thí nghiệm v1.2 mới, giữ nguyên lock và trọng số v1.1.
+uv run --locked --all-groups python -m ml.src.evaluate_v1_2 lock
+$digest12 = (Get-FileHash ml/data/processed/policy_v12.lock.joblib -Algorithm SHA256).Hash.ToLowerInvariant()
+uv run --locked --all-groups python -m ml.src.evaluate_v1_2 score $digest12
 uv run --locked --all-groups python -m ml.src.pack_serving
+uv run --locked --all-groups python -m ml.src.drift_monitor --replay
 docker compose -f infra/docker-compose.yml --profile mlops stop mlflow
 uv run --locked --all-groups pytest -v tests/ --tb=short
 ```
@@ -202,7 +208,13 @@ uv run --locked --all-groups python scripts/benchmark_latency.py --mode containe
 uv run --locked --all-groups python scripts/benchmark_latency.py --mode asgi --samples 100 --runs 3 --warmup 10 --threshold-ms 40
 ```
 
-Thêm `--profile` để đo median và p95 từng pha. `container` dùng HTTP giữa hai container trên cùng Docker network. `asgi` đo từ host tới PostgreSQL và Redis qua cổng loopback tạm. Mỗi lệnh trả mã 1 nếu bất kỳ p95 nào đạt hoặc vượt ngưỡng. Xem [báo cáo trước và sau tối ưu](docs/03-performance/latency-benchmark-report.md) để phân biệt kết quả cục bộ với kiểm thử tải và độ bền trên ổ đĩa production.
+Đo tải đồng thời trên volume PostgreSQL riêng, không dùng tmpfs cho WAL. Kiểm tra cả tỷ lệ degraded, số projection tồn và số dự đoán shadow.
+
+```powershell
+uv run --locked --all-groups python scripts/benchmark_latency.py --mode container-disk-load --concurrency 1,10,25 --requests-per-level 150 --warmup 20
+```
+
+Thêm `--profile` vào hai lệnh tuần tự để đo median và p95 từng pha. `container` dùng HTTP giữa hai container trên cùng Docker network. `asgi` đo từ host tới PostgreSQL và Redis qua cổng loopback tạm. Mỗi lệnh trả mã 1 nếu bất kỳ p95 nào đạt hoặc vượt ngưỡng. Xem [báo cáo trước và sau tối ưu](docs/03-performance/latency-benchmark-report.md) để phân biệt kết quả cục bộ với kiểm thử tải và độ bền trên ổ đĩa production.
 
 ### 6. Chạy worker riêng
 
@@ -223,3 +235,10 @@ docker compose -f infra/docker-compose.yml --profile core --profile mlops --prof
 ```
 
 Xem [CHANGELOG.md](CHANGELOG.md) để biết thứ tự migration và các thay đổi khi nâng cấp. Migration `0003_outbox_publish` đặt `published = false` cho cả bản ghi cũ đã projected. Việc seed ngưỡng mới giữ nguyên các hàng model đã tồn tại.
+
+## Vận hành v1.2
+
+- Mỗi component có calibrator riêng. DualONNX kết hợp hai xác suất theo trọng số 0,5/0,5. TreeSHAP giải thích phần LightGBM khi REVIEW hoặc BLOCK. XGBoost shadow vẫn chạy riêng. Cần đăng ký identity DualONNX mới trên DB đã có model trước khi chuyển traffic. Giữ bundle và registry cũ đồng bộ để rollback.
+- `FRAUD_REDIS_TIMEOUT_MS` mặc định 15 ms. Mạch mở sau 3 lỗi liên tiếp, cho một probe sau 10 giây. Khi mất velocity, API dùng giá trị trung tính, trả `X-Fraud-Degraded-Mode: true` và giữ `projected=false`. Giao dịch từ 200 USD thiếu velocity được xử lý tối thiểu ở mức REVIEW. Nếu chỉ ghi Redis thất bại sau commit, API giữ quyết định gốc. Request cùng thẻ hoặc thiết bị sau phục hồi có thể sửa projection còn thiếu.
+- Các ngưỡng phòng vệ bổ sung là giả định vận hành cần kiểm tra với năng lực review. Giao dịch tối đa 6,66 USD có ít nhất 5 giao dịch trước trong giờ và tổng gồm giao dịch hiện tại từ 30 USD, hoặc có ít nhất 10 giao dịch trước trong giờ, được nâng tối thiểu lên REVIEW. Thẻ không có lịch sử 24 giờ với số tiền từ 1.500 USD cũng áp dụng mức sàn này. Rule BLOCK vẫn được giữ.
+- `python -m ml.src.drift_monitor --replay` dùng dự đoán đã khóa cho 4 cửa sổ thực. Lệnh không có `--replay` đo dữ liệu sink và ghi `live-drift-report.md` riêng.

@@ -57,3 +57,13 @@ def test_profile_is_request_scoped():
         assert _current.get() is None
 
     asyncio.run(check())
+
+
+def test_disk_load_cli():
+    from scripts.benchmark_latency import options
+
+    args = options(["--mode", "container-disk-load"])
+    assert args.concurrency == [1, 10, 25] and args.requests_per_level == 150 and args.warmup == 20
+    for bad in ("0", "1,1", "-1", "bad"):
+        with pytest.raises(SystemExit):
+            options(["--mode", "container-disk-load", "--concurrency", bad])

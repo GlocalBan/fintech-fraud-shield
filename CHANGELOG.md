@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- PR-09 introduces the v1.2 DualONNX bundle with a distinct model identity. Keep the previous bundle and register the new identity before switching an existing deployment. High-amount bias improved on IEEE-CIS while simulated loss increased by USD 518.938 versus rc1.
+- Redis failures now return a degraded header and retain pending projections. The runtime adds review floors for missing velocity, small card bursts, rapid transactions and high-dollar cold starts. The frozen API body, decision costs and migrations are unchanged.
+- Added disk-backed PostgreSQL concurrency measurements and a chronological replay of all 88,581 IEEE-CIS Holdout rows. The sequential 40 ms gate passes. Full-feature concurrency remains open because the final disk run degraded at 10 and 25. The bounded shadow queue now holds 512 entries and its completeness is checked.
+
 - PR-08.1 closes the local 40 ms scoring gate for both Release HTTP and host ASGI. See [phase measurements](docs/03-performance/latency-benchmark-report.md). Use `--mode container` or `--mode asgi` with optional `--profile`.
 - Scoring caches active model metadata with PostgreSQL revision checks, preloads Redis Lua and avoids per-checkout API pings. Retry transient 503 responses with the same idempotency key. TX2 marks the projection before scheduling the shadow write. Both transactions retain synchronous commit.
 

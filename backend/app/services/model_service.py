@@ -45,11 +45,14 @@ async def seed(session, registry):
     if not await session.scalar(select(ModelVersion.model_version).limit(1)):
         for role in ROLES:
             uri = registry.uris[role]
+            family = registry.meta[role + "_family"]
+            if role == "champion" and registry.meta.get("blend_v12"):
+                family = "DualONNX"
             # Preserve v1.0 diagnostic columns for API compatibility only.
             thresholds = registry.meta["thresholds"][role]
             session.add(
                 ModelVersion(
-                    model_version=registry.meta[role + "_family"] + "-" + uri.split("#")[1][:16],
+                    model_version=family + "-" + uri.split("#")[1][:16],
                     artifact_uri=uri,
                     state=role.upper(),
                     schema_hash=SCHEMA_HASH,

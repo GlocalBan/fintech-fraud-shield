@@ -51,3 +51,13 @@ Measure client latency and nested phases separately. A count of application SQL 
 Keep the financial transaction durable. Only advance Redis after commit, then mark the projection before scheduling a second writer to the same outbox row. A retry can repair a missing marker. Here both commits stay synchronous. Prove the setting inside TX1 and check fault injection, duplicate races and stream replay before accepting a speedup.
 
 Measure the release network and host ASGI separately. Release tmpfs cannot establish persistent-disk WAL latency. Record all runs, including regressions. See the [phase report](../03-performance/latency-benchmark-report.md).
+
+## [LEARNED_PATTERN: Circuit-Breaker-Degraded-Mode]
+
+Budget the complete Redis operation. A process-local circuit admits one probe after cooldown and ignores late completions from previous generations. Persist a degraded decision in the TX1 audit and leave its projection pending. If the read succeeded and only the post-commit write fails, preserve the committed decision and mark the projection failure separately. A retry must never create another financial row.
+
+HTTP 200 can hide missing features or lost shadow work. Report degraded headers, projection debt, shadow completeness and DB connection pressure together. A short load ramp can remain in OPEN across levels. Keep the 15 ms limit fixed for comparisons and verify recovery on an affected card. See [disk-WAL evidence](../03-performance/latency-benchmark-report.md).
+
+## [LEARNED_PATTERN: Amount-Weighted-Slice-Calibration]
+
+Recreate the baseline mapping on early Validation before comparing it on later Validation. A mapping refit on the entire Validation split has already seen those labels. Freeze the full calibration grid, weights and parent-model hashes before scoring. Compare slice calibration and financial cost separately. An improvement in the former can increase the latter. Report the chosen component explanation scope and monitor against an earlier reference with equal-duration windows.
