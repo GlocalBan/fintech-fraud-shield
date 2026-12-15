@@ -14,7 +14,7 @@ from backend.app.main import create_app
 from backend.app.ml.serving import Registry
 from backend.app.services import model_service
 from backend.app.services.model_service import transition
-from backend.app.services.rule_engine import decide
+from backend.app.services.rule_engine import match_rule
 from shared.feature_spec import ROOT
 
 BUNDLE = ROOT / "ml/artifacts"
@@ -99,7 +99,7 @@ def test_registry_and_selective_explanations():
     row = registry.vector(FEATURES, dict.fromkeys(registry.order[5:], 0))
     assert row.dtype == np.float32 and row.tolist() == [[120, 4, 2001, 110, 16, 0, 0, 0, 0, 0, 0, 0]]
     assert registry.predict("champion", row) == pytest.approx(0.016230132079695547, abs=1e-7)
-    assert registry.predict("challenger", row) == pytest.approx(0.012171181782489203, abs=1e-7)
+    assert registry.predict("challenger", row) == pytest.approx(0.012187127831527006, abs=1e-7)
     shap = registry.explainers["champion"]
     registry.explainers["champion"] = Mock(wraps=shap)
     assert registry.reasons("champion", row, "APPROVE") == []
@@ -125,12 +125,12 @@ def test_first_match_and_missing_fields():
         "all": [{"field": "amount", "op": "gte", "value": 10}],
     }
     force = {**rule, "rule_id": "FORCE_REVIEW", "action": "REVIEW"}
-    assert decide(0.01, 0.1, 0.9, {"amount": 10}, [rule, force]) == "REVIEW"
-    assert decide(0.01, 0.1, 0.9, {"amount": 10}, [force, {**rule, "priority": 1}]) == "BLOCK"
-    assert decide(0.01, 0.1, 0.9, {}, [rule]) == "APPROVE"
-    assert decide(0.01, 0.1, 0.9, {"amount": "10"}, [rule]) == "APPROVE"
-    assert decide(0.1, 0.1, 0.9, {"amount": 10}, [{**rule, "enabled": False}]) == "REVIEW"
-    assert decide(0.9, 0.1, 0.9, {}, []) == "BLOCK"
+    assert match_rule({"amount": 10}, [rule, force])["action"] == "REVIEW"
+    assert match_rule({"amount": 10}, [force, {**rule, "priority": 1}])["action"] == "BLOCK"
+    assert match_rule({}, [rule]) is None
+    assert match_rule({"amount": "10"}, [rule]) is None
+    assert match_rule({"amount": 10}, [{**rule, "enabled": False}]) is None
+    assert match_rule({}, []) is None
 
 
 @pytest.mark.parametrize(

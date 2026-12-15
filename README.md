@@ -2,14 +2,14 @@
 
 Fintech Fraud Shield chấm điểm rủi ro gian lận theo thời gian thực. `POST /v1/scoring` nhận giao dịch và `Idempotency-Key`, trả về `APPROVE`, `REVIEW` hoặc `BLOCK` cùng xác suất đã hiệu chỉnh, phiên bản model và độ trễ. Hệ thống giảm thời gian chờ bằng cách chạy Challenger bất đồng bộ và chỉ tính TreeSHAP khi cần giải thích quyết định.
 
-**Trạng thái hiện tại — WAVE_05.5 / PR-07.1.** Backend và hai model đã qua kiểm thử tích hợp cục bộ. **Chưa phê duyệt promotion lên production.** Trên tập test IEEE-CIS, LightGBM có PR-AUC cao hơn Logistic Regression nhưng chi phí theo policy cũng cao hơn 26.593,50 USD. Xem [model card](docs/04-ml-reports/model-card.md) trước khi chọn ngưỡng hoặc triển khai.
+**WAVE_06 / PR-08 · Stage 5 đạt PROMOTE_CHAMPION.** Với policy v1.1 trên IEEE-CIS, LightGBM giảm chi phí mô phỏng 36.475,038 USD so với Logistic. Trên ULB, LightGBM có chi phí cao hơn Logistic. Stage 6 vẫn chờ đạt mục tiêu latency trước khi triển khai production. Xem [model card](docs/04-ml-reports/model-card.md).
 
 ## Kiến trúc và luồng dữ liệu
 
 ```text
 Offline
 IEEE-CIS -> DuckDB -> feature theo thời điểm -> train / validation / test
-         -> calibration + chọn ngưỡng -> export ONNX -> đóng gói runtime
+         -> chọn calibrator trên Validation -> export ONNX -> đóng gói runtime
 ULB      -> stress test riêng
 
 Online
@@ -36,7 +36,7 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 
 - Tính SHA-256 trên JSON UTF-8 đã bỏ `schema_hash`, sắp xếp khóa đệ quy, giữ thứ tự mảng, bật ASCII escapes và bỏ khoảng trắng phân cách. Serving kiểm tra hash và thứ tự feature trước inference. Hash lệch dẫn đến HTTP `503` với `SCHEMA_HASH_MISMATCH`.
 - DuckDB offline và Redis Lua online dùng cửa sổ `[t-W, t)`. Sự kiện tại `t-W` được tính, sự kiện tại `t` bị loại. Tensor `features` có kiểu `float32[N,12]`, gồm 5 trường đầu vào và 7 feature velocity trong 1h/24h.
-- Mỗi model dùng calibrator và ngưỡng riêng. Rule Engine xét rule đang bật theo `priority`, rồi `rule_id`. Nếu không khớp, hệ thống dùng `threshold_review` và `threshold_block`. Với `REVIEW` hoặc `BLOCK`, TreeSHAP chọn ba đóng góp lớn nhất theo trị tuyệt đối. Case hiển thị `top_reasons`.
+- Mỗi model dùng calibrator riêng. Rule Engine xét rule đang bật theo `priority`, rồi `rule_id`. Nếu không khớp, [policy v1.1](docs/02-architecture/adr/ADR-005-amount-aware-decision-policy-v1-1.md) chọn expected loss nhỏ nhất theo xác suất và số tiền. Hai ngưỡng v1.0 chỉ dùng để đối chiếu. Với `REVIEW` hoặc `BLOCK`, TreeSHAP chọn ba đóng góp lớn nhất theo trị tuyệt đối. Case hiển thị `top_reasons`.
 
 ### ACID và xử lý đồng thời
 
@@ -97,7 +97,8 @@ fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
 | WAVE_04 / PR-06 | Hoàn thành | Champion LightGBM, Challenger XGBoost, Selective TreeSHAP, Rule Engine, API scoring/cases/rules. Drill 20 request trùng tạo một giao dịch. Race resolve cho 1 × `200` và 19 × `409`. Test rollback giữa transaction và cô lập shadow khi lỗi hoặc chậm 5 giây. |
 | WAVE_04.5 / PR-06.1 | Đã xác minh cục bộ | Migration `0003_outbox_publish`, index `ix_scoring_unpublished`, admin token tùy chọn, transaction riêng cho projection và seed ngưỡng từng role. Lần kiểm thử ghi nhận 67 passed, 0 failed, 0 skipped. |
 | WAVE_05 / PR-07 | Kiểm thử cục bộ | Relay dùng `SKIP LOCKED`, Kafka key `card_uid` và `event_id = transaction_id`. Hai consumer group đọc 41 bản tin mỗi nhóm, sink lưu 40 giao dịch duy nhất. Xem [báo cáo drift](docs/04-ml-reports/drift-report.md) và [bài học kiến trúc](docs/02-architecture/learned-patterns.md). |
-| WAVE_05.5 / PR-07.1 | Remediation | Lease có thời hạn, xác nhận ACK theo token, image worker riêng và drift float64 có manifest. Chính sách model vẫn HOLD. |
+| WAVE_05.5 / PR-07.1 | Remediation | Lease có thời hạn, xác nhận ACK theo token, image worker riêng và drift float64 có manifest. Stage 5 ở trạng thái HOLD tại PR-07.1. |
+| WAVE_06 / PR-08 | Stage 5 PASS | Khóa calibrator trên Validation, kiểm tra bias theo số tiền, Card Precision@100 và guardrails. Stage 6 PERF_HOLD. |
 
 ## Cài đặt và kiểm thử
 
@@ -126,6 +127,10 @@ docker compose -f infra/docker-compose.yml --profile mlops up -d mlflow
 uv run --locked --all-groups python -m ml.src.eda_temporal_audit
 uv run --locked --all-groups python -m ml.src.train_benchmark
 uv run --locked --all-groups python -m ml.src.export_onnx
+# Chỉ chạy trên bộ artifact WAVE_03 cho thí nghiệm mới. Giữ nguyên kết quả đã khóa.
+uv run --locked --all-groups python -m ml.src.evaluate_policy_v1_1 lock
+$digest = (Get-FileHash ml/data/processed/policy_v11.lock.joblib -Algorithm SHA256).Hash.ToLowerInvariant()
+uv run --locked --all-groups python -m ml.src.evaluate_policy_v1_1 score $digest
 uv run --locked --all-groups python -m ml.src.pack_serving
 docker compose -f infra/docker-compose.yml --profile mlops stop mlflow
 uv run --locked --all-groups pytest -v tests/ --tb=short

@@ -10,12 +10,15 @@ def test_drift_under_hold():
     from ml.src.drift_monitor import compare
 
     meta = json.loads((ROOT / "ml/artifacts/metadata.json").read_text(encoding="utf-8"))
+    meta["promotion_status"] = "HOLD_MODEL_PROMOTION"
     x = np.ones((100, 12))
     x[:, 0] = np.arange(100)
     x[:, 5] = np.arange(100) % 5
     scores = np.linspace(0, 0.4, 100)
     result = compare(meta, x, x, scores, scores + 0.5)
     assert result["non_gating_while_hold"] is True
+    promoted = compare({**meta, "promotion_status": "PROMOTE_CHAMPION"}, x, x, scores, scores)
+    assert promoted["non_gating_while_hold"] is False
     assert result["score_ks"] == pytest.approx(1)
     assert result["amount_psi"] == pytest.approx(0)
     assert max(result["velocity_ks"].values()) == 0

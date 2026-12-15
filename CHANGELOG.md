@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- PR-08 introduces amount-aware policy v1.1 and records primary and shadow audit data in the existing outbox. The feature schema, public scoring payload and migrations stay unchanged. Legacy thresholds are diagnostic.
+- Stage 5 passes for the preassigned IEEE-CIS LightGBM. The ULB secondary loss trails Logistic. Production latency remains on hold. Rebuild both ONNX graphs and pack the selected isotonic and sigmoid calibrators together. See ADR-005 and the model card.
+
 - PR-07.1 adds migration `0005_outbox_lease_and_sink_index`. Stop older relays before upgrading. Claim leases expire and publication confirmation is fenced. The latest event query uses a descending composite index.
 - Build the separate streaming worker image and supply a strong `FRAUD_ADMIN_TOKEN` before rendering release Compose. Release startup rejects missing, short or placeholder tokens.
 - Drift uses a checksummed float64 USD reference under `ml/artifacts/`. The ONNX sample file under `ml/data/processed/` stays float32. Use the standalone ASGI latency gate separately from the functional pytest suite.

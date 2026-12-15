@@ -59,6 +59,18 @@ def convert(model, family, path, meta):
     onnx.save(graph, str(path))
 
 
+def export_locked(arms, stage, meta):
+    """Calibration is post-ONNX. Rebuild both tensor graphs from frozen native weights."""
+    verify_metadata(meta)
+    calibrators = {}
+    for role in ("champion", "challenger"):
+        family = meta[role + "_family"]
+        entry = arms[family]
+        convert(entry["model"], family, stage / f"{role}.onnx", meta)
+        calibrators[role] = entry["cal"]
+    joblib.dump(calibrators, stage / "calibrator.joblib")
+
+
 def main():
     summary = json.loads((DATA / "benchmark.json").read_text(encoding="utf-8"))
     runs = summary["results"]

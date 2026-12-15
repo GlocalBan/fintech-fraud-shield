@@ -1,6 +1,7 @@
-"""Validate the v1.0 contract files and internal or allowlisted references."""
+"""Validate the contract files and internal or allowlisted references."""
 import hashlib
 import json
+import sys
 import tomllib
 from pathlib import Path
 
@@ -54,6 +55,15 @@ def check_refs(node, local, documents):
             check_refs(value, local, documents)
 
 
+def validate_policy(spec):
+    sys.path.insert(0, str(ROOT))
+    try:
+        from shared.decision_policy import validate_policy as validate
+        validate(spec)
+    finally:
+        sys.path.pop(0)
+
+
 def main():
     feature = load_json(CONTRACTS / "feature-contract.json")
     policy = load_json(CONTRACTS / "decision-policy.json")
@@ -69,6 +79,7 @@ def main():
         Draft202012Validator.check_schema(schema)
 
     expected = feature.pop("schema_hash")
+    require(expected == "fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07", "Frozen feature hash")
     canonical = json.dumps(feature, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
     require(hashlib.sha256(canonical.encode("utf-8")).hexdigest() == expected, "Feature schema hash drift")
     order = feature["x-model-feature-order"]
@@ -95,7 +106,8 @@ def main():
                     f"Invalid transition in {name}: {key}")
             keys.add(key)
     require((CONTRACTS / "events-and-locks.md").read_text(encoding="utf-8").strip(), "Missing events contract")
-    require(all(d["version"] == "1.0" for d in (feature, policy)) and api["info"]["version"] == "1.0",
+    validate_policy(policy)
+    require(feature["version"] == "1.0" and api["info"]["version"] == "1.0",
             "Unexpected contract version")
 
     hooks_path = ROOT / ".codex" / "hooks.json"
@@ -110,7 +122,7 @@ def main():
         config = tomllib.loads((hooks_path.parent / "config.toml").read_text(encoding="utf-8"))
         require(config["sandbox_mode"] == "workspace-write" and "default_permissions" not in config, "Conflicting sandbox")
         print("Codex hooks JSON and config TOML validated.")
-    print(f"v1.0 contracts validated, schema_hash={expected}")
+    print(f"v1.0 features/API and v1.1 policy validated, schema_hash={expected}")
 
 
 if __name__ == "__main__":

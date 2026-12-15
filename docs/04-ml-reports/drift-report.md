@@ -1,4 +1,6 @@
-# Drift monitoring - HOLD
+# Drift monitoring - PROMOTE_CHAMPION
+
+policy_version = `1.1` · promotion_status = `PROMOTE_CHAMPION`
 
 Synthetic live replay drill (4 cards, 2 devices, repeated observations). Descriptive only, not production evidence - 40 consumed events vs 88581 IEEE-CIS holdout rows.
 Champion baseline - schema_hash `fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07` - Evidently 0.7.23.
@@ -30,4 +32,4 @@ PSI on log1p(amount) = **1.7040** using reference deciles (ties merged, probabil
 
 ## Score drift - informational only
 
-Calibrated score KS D = 0.6097. `non_gating_while_hold: true`. No threshold update or promotion. These distribution comparisons do not measure fraud accuracy. Delayed v1.1 labels use observed_label and label_observed_at in the sink.
+Calibrated score KS D = 0.6097. `non_gating_while_hold: false`. No threshold update or promotion. These distribution comparisons do not measure fraud accuracy. Delayed v1.1 labels use observed_label and label_observed_at in the sink.

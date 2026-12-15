@@ -155,8 +155,9 @@ async def test_live_replay(streaming, tmp_path):
             path,
             "Synthetic live replay drill (4 cards, 2 devices, repeated observations). Descriptive only, not production evidence",
         )
-        assert result["current_rows"] == n and result["non_gating_while_hold"]
+        assert result["current_rows"] == n and result["policy_version"] == "1.1"
+        assert result["non_gating_while_hold"] == (result["promotion_status"] == "HOLD_MODEL_PROMOTION")
         report = path.read_text(encoding="utf-8")
-        assert "HOLD" in report and "log1p" in report
+        assert result["promotion_status"] in report and "log1p" in report
         if os.getenv("WRITE_DRILL_REPORT") == "1":
             (ROOT / "docs/04-ml-reports/drift-report.md").write_text(report, encoding="utf-8", newline="\n")

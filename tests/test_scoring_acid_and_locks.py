@@ -308,6 +308,44 @@ async def test_shadow_isolation(live, monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
+async def test_policy_sql_and_shadow(live, monkeypatch):
+    client, state = live
+    monkeypatch.setattr(state.registry, "predict", lambda role, row: 0.1 if role == "champion" else 0.9)
+    engine = state.db.engine.sync_engine
+    for name, amount, expected, shadow in (
+        ("tiny", 5, "APPROVE", "BLOCK"),
+        ("large", 100, "REVIEW", "BLOCK"),
+        ("forced", 101, "BLOCK", "BLOCK"),
+    ):
+        if name == "forced":
+            await set_rule(client, "HARD_BLOCK", "BLOCK", 101)
+        statements = []
+
+        def count(conn, cursor, sql, *args, statements=statements):
+            if asyncio.current_task() is not state.shadow.worker:
+                statements.append(sql)
+
+        event.listen(engine, "before_cursor_execute", count)
+        try:
+            response = check(await post(client, name, amount), "post", "/v1/scoring", 200)
+        finally:
+            event.remove(engine, "before_cursor_execute", count)
+        assert 0 < len(statements) <= 5
+        print(name, len(statements), "hot SQL")
+        assert response["decision"] == expected
+        await state.shadow.queue.join()
+        async with state.db.session() as session:
+            payload = await session.scalar(
+                text("SELECT payload FROM scoring_outbox WHERE transaction_id=:id"), {"id": response["transaction_id"]}
+            )
+        assert payload["_policy"]["policy_version"] == payload["_shadow"]["policy_version"] == "1.1"
+        assert payload["_policy"]["model_action"] == ("APPROVE" if name == "tiny" else "REVIEW")
+        assert payload["_shadow"]["model_action"] == shadow
+        assert payload["_policy"]["rule_id"] == ("HARD_BLOCK" if name == "forced" else None)
+        assert check(await post(client, name, amount), "post", "/v1/scoring", 200) == response
+
+
+@pytest.mark.asyncio
 async def test_model_lifecycle(live):
     client, state = live
     models = (await client.get("/v1/models")).json()
@@ -319,7 +357,7 @@ async def test_model_lifecycle(live):
     assert (await client.post(url)).status_code == 409
     current = check(await post(client, "after"), "post", "/v1/scoring", 200)
     assert current["model_version"] == candidate["model_version"]
-    assert current["calibrated_prob"] == pytest.approx(0.01217118178, abs=1e-7)
+    assert current["calibrated_prob"] == pytest.approx(0.012187127831527006, abs=1e-7)
     replacement = r.json()["challenger"]["model_version"]
     restored = await client.post("/v1/models/" + replacement + "/rollback")
     assert restored.status_code == 200 and restored.json()["champion"]["model_version"] == replacement
@@ -328,12 +366,12 @@ async def test_model_lifecycle(live):
         await session.execute(
             text("UPDATE model_versions SET threshold_review=.001,threshold_block=.01 WHERE state='CHAMPION'")
         )
-    assert check(await post(client, "custom"), "post", "/v1/scoring", 200)["decision"] == "BLOCK"
+    assert check(await post(client, "custom"), "post", "/v1/scoring", 200)["decision"] == "APPROVE"
     async with state.db.transaction() as session:
         await session.execute(text("UPDATE model_versions SET schema_hash=repeat('0',64) WHERE state='CHAMPION'"))
     check(await post(client, "bad-schema"), "post", "/v1/scoring", 503)
     assert (await client.get("/readyz")).status_code == 503
-    print("Promotion, rollback, threshold refresh and schema gate passed")
+    print("Promotion, rollback, legacy threshold isolation and schema gate passed")
 
 
 @pytest.mark.asyncio

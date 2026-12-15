@@ -62,7 +62,8 @@ async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60
     try:
         async with asyncio.timeout(lease_ttl_seconds):
             for uid, card_uid, payload in rows:
-                event = {**payload, "event_id": str(uid)}
+                event = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow")}
+                event["event_id"] = str(uid)
                 await producer.send_and_wait(
                     TOPIC,
                     key=card_uid.encode("utf-8"),

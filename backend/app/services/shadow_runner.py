@@ -2,7 +2,11 @@ import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
-from backend.app.db.models import ShadowPrediction
+from sqlalchemy import update
+from sqlalchemy.dialects.postgresql import insert
+
+from backend.app.db.models import ScoringOutbox, ShadowPrediction
+from backend.app.services.model_service import policy_audit
 
 logger = logging.getLogger("fraud.shadow")
 
@@ -20,23 +24,32 @@ class ShadowRunner:
         self.counter.inc()
         logger.warning("shadow_score_failed")
 
-    def submit(self, tx_id, version, role, row):
+    def submit(self, tx_id, version, role, row, amount, rule):
         try:
-            self.queue.put_nowait((tx_id, version, role, row))
+            self.queue.put_nowait((tx_id, version, role, row, amount, rule))
         except asyncio.QueueFull:
             self.failed()
 
     async def run(self):
         while True:
-            tx_id, version, role, row = await self.queue.get()
+            tx_id, version, role, row, amount, rule = await self.queue.get()
             try:
                 async with asyncio.timeout(1):
                     score = await asyncio.get_running_loop().run_in_executor(
                         self.pool, self.registry.predict, role, row
                     )
+                    audit = policy_audit(score, amount, rule)
+                    prediction = (
+                        insert(ShadowPrediction)
+                        .values(transaction_id=tx_id, model_version=version, calibrated_prob=score)
+                        .cte("shadow")
+                    )
                     async with self.sessions.begin() as session:
-                        session.add(
-                            ShadowPrediction(transaction_id=tx_id, model_version=version, calibrated_prob=score)
+                        await session.execute(
+                            update(ScoringOutbox)
+                            .where(ScoringOutbox.transaction_id == tx_id)
+                            .values(payload=ScoringOutbox.payload.concat({"_shadow": audit}))
+                            .add_cte(prediction)
                         )
             except Exception:  # noqa: BLE001 - isolate inference and database failures from the queue
                 self.failed()

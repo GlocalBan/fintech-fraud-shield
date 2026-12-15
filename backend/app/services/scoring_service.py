@@ -10,8 +10,8 @@ from sqlalchemy import Table, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import FraudPrediction, ReviewCase, RiskRule, ScoringOutbox, Transaction
-from backend.app.services.model_service import active, artifact
-from backend.app.services.rule_engine import decide
+from backend.app.services.model_service import active, artifact, policy_audit
+from backend.app.services.rule_engine import match_rule
 from shared.feature_spec import SCHEMA_HASH
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -102,14 +102,11 @@ async def predict(session, state, tx, fingerprint, started):
     current, role, shadow = await active(session, state.registry)
     history, rules = await projected_history(session, state.store, tx)
     row = state.registry.vector(tx.features, history)
+    amount = float(tx.amount)
+    rule = match_rule({"amount": amount, **history}, rules)
     prob = state.registry.predict(role, row)
-    action = decide(
-        prob,
-        current.threshold_review or state.registry.meta["threshold_review"],
-        current.threshold_block or state.registry.meta["threshold_block"],
-        {"amount": float(tx.amount), **history},
-        rules,
-    )
+    audit = policy_audit(prob, amount, rule)
+    action = audit["action"]
     reasons = state.registry.reasons(role, row, action)
     result = {
         "transaction_id": str(tx.id),
@@ -133,9 +130,11 @@ async def predict(session, state, tx, fingerprint, started):
     if action in ("REVIEW", "BLOCK"):
         writes.append(insert(ReviewCase).values(transaction_id=tx.id).cte("review"))
     await session.execute(
-        insert(ScoringOutbox).values(transaction_id=tx.id, request_hash=fingerprint, payload=result).add_cte(*writes)
+        insert(ScoringOutbox)
+        .values(transaction_id=tx.id, request_hash=fingerprint, payload={**result, "_policy": audit})
+        .add_cte(*writes)
     )
-    return result, shadow, row
+    return result, shadow, row, rule
 
 
 async def score(state, body, key):
@@ -166,12 +165,14 @@ async def score(state, body, key):
                 raise HTTPException(409)
             if not event.projected:
                 await project(session, state.store, Transaction.id == event.transaction_id)
-            return event.payload
-        result, shadow, row = await predict(session, state, tx, fingerprint, started)
+            return {k: v for k, v in event.payload.items() if k not in ("_policy", "_shadow")}
+        result, shadow, row, rule = await predict(session, state, tx, fingerprint, started)
 
     if shadow is not None:
         try:
-            state.shadow.submit(tx.id, shadow.model_version, artifact(shadow, state.registry), row)
+            state.shadow.submit(
+                tx.id, shadow.model_version, artifact(shadow, state.registry), row, float(tx.amount), rule
+            )
         except Exception:  # noqa: BLE001 - queue failure cannot invalidate a committed score
             state.shadow.failed()
     # Only committed events can advance Redis. A retry or the next affected score repairs a missed update.

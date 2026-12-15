@@ -35,3 +35,11 @@ A development environment with all dependency groups can hide missing runtime im
 ## [LEARNED_PATTERN: Float64-Drift-Identity-Invariant]
 
 Rounding log1p with different precisions can separate identical amounts across quantile boundaries. Verify the reference checksum, unit, feature order, schema and dtype before measurement. Normalize both inputs to float64 before transforming them. Convert only the ONNX input to float32. The [identity tests](../../tests/test_drift_monitor.py) require PSI within 1e-12 of zero and an exact KS p-value of 1 for a constant sample and the full holdout. A checksum detects mismatched bytes. Keep the manifest under the same trusted artifact controls as the model.
+
+## [LEARNED_PATTERN: Amount-Aware-Slice-Calibrated-Policy-v1-1]
+
+Check for dominated actions algebraically before optimizing thresholds. Share the conditional loss formulas and test both directions of monotonicity. An exact crossover can fall between two cent amounts. A coarse grid will miss the first narrow REVIEW interval.
+
+Freeze model roles, action limits and calibration choices before scoring. Fit on early Validation, compare on later Validation after embargo, then lock all datasets together. Compare action costs under the same assumptions. Inspect bias by exposure because global ECE can hide underprediction on large transactions. Report card-level precision only where an entity proxy exists.
+
+Keep the internal policy audit with the existing outbox write. Strip it from replay and broker payloads. Test shadow predictions with a different probability, and measure the synchronous SQL count independently of the asynchronous worker. See [ADR-005](adr/ADR-005-amount-aware-decision-policy-v1-1.md).

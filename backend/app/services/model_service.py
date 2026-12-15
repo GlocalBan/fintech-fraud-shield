@@ -7,12 +7,25 @@ from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import ModelVersion, RiskRule
 from backend.app.ml.serving import ROLES
+from shared.decision_policy import SPEC, evaluate_decision
 from shared.feature_spec import ROOT, SCHEMA_HASH
 
 MACHINES = {
     name: json.loads((ROOT / f"contracts/state-machines/{name}.json").read_text(encoding="utf-8"))
     for name in ("review-case-state", "model-lifecycle")
 }
+
+
+def policy_audit(prob, amount, rule):
+    decision = evaluate_decision(prob, amount)
+    return {
+        "policy_version": SPEC["policy_version"],
+        "model_action": decision.action,
+        "action": rule["action"] if rule else decision.action,
+        "rule_id": rule["rule_id"] if rule else None,
+        "expected_losses": decision.expected_losses,
+        "effective_breakpoints": decision.effective_breakpoints,
+    }
 
 
 def transition(machine, state, event):
@@ -31,6 +44,7 @@ async def seed(session, registry):
     if not await session.scalar(select(ModelVersion.model_version).limit(1)):
         for role in ROLES:
             uri = registry.uris[role]
+            # Preserve v1.0 diagnostic columns for API compatibility only.
             thresholds = registry.meta["thresholds"][role]
             session.add(
                 ModelVersion(

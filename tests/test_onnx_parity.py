@@ -47,7 +47,7 @@ def test_reject_drift(bundle):
 @pytest.mark.parametrize("role", ["champion", "challenger"])
 def test_tensor_parity(role, bundle):
     meta, x = bundle
-    native, cal = joblib.load(DATA / (meta[role + "_arm"] + ".joblib"))
+    native, legacy = joblib.load(DATA / (meta[role + "_arm"] + ".joblib"))
     expected = native.predict_proba(x)[:, 1].astype(float)
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1
@@ -65,7 +65,10 @@ def test_tensor_parity(role, bundle):
     np.testing.assert_allclose(raw.sum(axis=1), 1, atol=1e-6, rtol=0)
     post = joblib.load(BUNDLE / "calibrator.joblib")[role]
     diff = np.abs(raw[:, 1] - expected).max()
-    calibrated = np.abs(cal.predict(expected) - post.predict(raw[:, 1].astype(float))).max()
+    assert post.name == meta["calibrators"][role]
+    assert np.abs(legacy.predict(expected) - legacy.predict(raw[:, 1].astype(float))).max() < 1e-5
+    packed = joblib.load(BUNDLE / "runtime/calibrator.joblib")[role]
+    calibrated = np.abs(post.predict(expected) - packed.predict(raw[:, 1].astype(float))).max()
     durations = []
     for row in x[:100]:
         start = perf_counter_ns()

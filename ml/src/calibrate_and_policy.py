@@ -13,7 +13,7 @@ from shared.feature_spec import ROOT
 
 COST = yaml.safe_load((ROOT / "ml/configs/cost_matrix.yaml").read_text(encoding="utf-8"))
 policy = json.loads((ROOT / "contracts/decision-policy.json").read_text(encoding="utf-8"))
-loss = policy["loss"]
+loss = policy["legacy_v1_0"]["loss"]
 if COST != {
     "currency": policy["currency"],
     "FN": loss["FN"]["field"],
@@ -35,6 +35,8 @@ class Calibration:
 
     def predict(self, p):
         p = np.asarray(p, dtype=np.float64).reshape(-1)
+        if self.name == "raw":
+            return p
         if self.name == "isotonic":
             # Cap interpolation gain at 10 so a 1e-6 raw perturbation stays within 1e-5.
             x = self.model.X_thresholds_

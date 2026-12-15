@@ -12,10 +12,8 @@ def matches(condition, fields):
     return OPS[condition["op"]](value, target)
 
 
-def decide(prob, review, block, fields, rules):
+def match_rule(fields, rules):
     for rule in sorted(rules, key=lambda item: (item["priority"], item["rule_id"])):
         if rule["enabled"] and all(matches(c, fields) for c in rule["all"]):
-            return rule["action"]
-    if prob < review:
-        return "APPROVE"
-    return "REVIEW" if prob < block else "BLOCK"
+            return rule
+    return None

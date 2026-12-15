@@ -8,7 +8,7 @@ import joblib  # type: ignore[import-untyped]
 import numpy as np
 import shap  # type: ignore[import-untyped]
 
-from backend.app.ml.portable import Isotonic, TreeShap
+from backend.app.ml.portable import Isotonic, ProbabilityMap, TreeShap
 from backend.app.ml.serving import ROLES, Registry
 from shared.feature_spec import ROOT
 
@@ -28,9 +28,15 @@ def pack():
     explainers = {}
     for role in ROLES:
         cal = native.calibrators[role]
-        if cal.name != "isotonic":
+        lean: Isotonic | ProbabilityMap
+        if cal.name == "isotonic":
+            lean = Isotonic(cal.model.X_thresholds_, cal.model.y_thresholds_, native.meta["isotonic_max_slope"])
+        elif cal.name == "sigmoid":
+            lean = ProbabilityMap(float(cal.model.coef_[0, 0]), float(cal.model.intercept_[0]))
+        elif cal.name == "raw":
+            lean = ProbabilityMap()
+        else:
             raise ValueError("Unsupported calibrator")
-        lean = Isotonic(cal.model.X_thresholds_, cal.model.y_thresholds_, native.meta["isotonic_max_slope"])
         grid = np.linspace(0, 1, 10001)
         np.testing.assert_allclose(lean.predict(grid), cal.predict(grid), atol=1e-12, rtol=0)
         calibrators[role] = lean

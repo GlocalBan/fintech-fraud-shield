@@ -169,7 +169,7 @@ def anomaly(x, train, y):
     return np.column_stack([x, error]), device
 
 
-def fit_arm(arm, x, y, train):
+def fit_arm(arm, x, y, train, *, cpu_only=False):
     from lightgbm import LGBMClassifier
 
     backend = "CPU"
@@ -179,10 +179,13 @@ def fit_arm(arm, x, y, train):
 
         model = make_pipeline(StandardScaler(), LogisticRegression(class_weight="balanced", max_iter=500))
     elif arm == "XGBoost":
-        import torch
         import xgboost as xgb
 
-        cuda = torch.cuda.is_available() and xgb.build_info().get("USE_CUDA")
+        cuda = False
+        if not cpu_only:
+            import torch
+
+            cuda = torch.cuda.is_available() and bool(xgb.build_info().get("USE_CUDA"))
         model = xgb.XGBClassifier(
             n_estimators=160,
             learning_rate=0.08,

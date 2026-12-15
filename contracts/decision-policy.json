@@ -1,38 +1,59 @@
 {
-  "version": "1.0",
+  "version": "1.1",
+  "policy_version": "1.1",
   "currency": "USD",
+  "mode": "amount_aware_expected_loss",
   "actions": [
     "APPROVE",
     "REVIEW",
     "BLOCK"
   ],
-  "loss": {
-    "FN": {
-      "field": "amount"
-    },
-    "FP_review": 5,
-    "FP_block": 25,
-    "matrix": {
-      "APPROVE": {
-        "legitimate": 0,
-        "fraud": {
-          "ref": "FN"
+  "tie_break": [
+    "BLOCK",
+    "REVIEW",
+    "APPROVE"
+  ],
+  "fn_loss_multiplier": 1.0,
+  "review_ops_cost": 4.0,
+  "review_fp_friction_cost": 1.0,
+  "review_miss_rate": 0.2,
+  "block_fp_cost": 25.0,
+  "guardrails": {
+    "max_block_rate_holdout": 0.05,
+    "max_review_rate_holdout": 0.2,
+    "min_block_rate_holdout": 0.0001,
+    "min_slice_calibration_bias_ratio": 0.5,
+    "max_slice_calibration_bias_ratio": 2.0
+  },
+  "legacy_v1_0": {
+    "loss": {
+      "FN": {
+        "field": "amount"
+      },
+      "FP_review": 5,
+      "FP_block": 25,
+      "matrix": {
+        "APPROVE": {
+          "legitimate": 0,
+          "fraud": {
+            "ref": "FN"
+          }
+        },
+        "REVIEW": {
+          "legitimate": {
+            "ref": "FP_review"
+          },
+          "fraud": 0
+        },
+        "BLOCK": {
+          "legitimate": {
+            "ref": "FP_block"
+          },
+          "fraud": 0
         }
       },
-      "REVIEW": {
-        "legitimate": {
-          "ref": "FP_review"
-        },
-        "fraud": 0
-      },
-      "BLOCK": {
-        "legitimate": {
-          "ref": "FP_block"
-        },
-        "fraud": 0
-      }
-    },
-    "description": "Assume review and block prevent fraud for the policy loss estimate. Minimize expected loss under calibrated fraud probability. Break ties in actions order."
+      "description": "Assume review and block prevent fraud for the policy loss estimate. Minimize expected loss under calibrated fraud probability. Break ties in actions order."
+    }
   },
   "hard_rules": {
     "evaluation": "Evaluate enabled rules in ascending priority then ascending ASCII rule_id. First match overrides model action. Missing fields make comparisons false. No coercion or expression evaluation.",

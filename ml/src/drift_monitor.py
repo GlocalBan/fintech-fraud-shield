@@ -102,13 +102,17 @@ def compare(meta, reference, current, ref_scores, scores):
         "amount_psi": psi,
         "amount_ks_p": pvalue,
         "score_ks": float(ks_2samp(ref_scores, scores).statistic),
-        "non_gating_while_hold": True,
+        "policy_version": meta.get("policy_version", "1.0"),
+        "promotion_status": meta.get("promotion_status", "HOLD_MODEL_PROMOTION"),
+        "non_gating_while_hold": meta.get("promotion_status", "HOLD_MODEL_PROMOTION") == "HOLD_MODEL_PROMOTION",
     }
 
 
 def render(result, source):
     lines = [
-        "# Drift monitoring - HOLD",
+        f"# Drift monitoring - {result['promotion_status']}",
+        "",
+        f"policy_version = `{result['policy_version']}` · promotion_status = `{result['promotion_status']}`",
         "",
         f"{source} - {result['current_rows']} consumed events vs {result['reference_rows']} IEEE-CIS holdout rows.",
         f"Champion baseline - schema_hash `{SCHEMA_HASH}` - Evidently {version('evidently')}.",
@@ -145,7 +149,7 @@ def render(result, source):
             "## Score drift - informational only",
             "",
             (
-                f"Calibrated score KS D = {result['score_ks']:.4f}. `non_gating_while_hold: true`. "
+                f"Calibrated score KS D = {result['score_ks']:.4f}. `non_gating_while_hold: {str(result['non_gating_while_hold']).lower()}`. "
                 "No threshold update or promotion. These distribution comparisons do not measure fraud accuracy. "
                 "Delayed v1.1 labels use observed_label and label_observed_at in the sink."
             ),

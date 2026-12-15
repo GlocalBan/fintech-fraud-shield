@@ -6,6 +6,20 @@ import numpy as np
 
 
 @dataclass
+class ProbabilityMap:
+    """Identity or Platt scaling without importing training dependencies."""
+
+    slope: float | None = None
+    intercept: float = 0.0
+
+    def predict(self, p):
+        x = np.asarray(p, dtype=np.float64)
+        if self.slope is None:
+            return x
+        return np.exp(-np.logaddexp(0.0, -(self.slope * x + self.intercept)))
+
+
+@dataclass
 class Isotonic:
     x: np.ndarray
     y: np.ndarray
