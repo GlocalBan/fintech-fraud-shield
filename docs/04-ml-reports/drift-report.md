@@ -1,6 +1,6 @@
-# IEEE-CIS chronological replay · Release v2.0
+# IEEE-CIS chronological replay · WAVE_12 · v2.2.0
 
-Primary **LightGBM** · policy_version `1.1` · HOLD_MODEL_PROMOTION · non_gating_while_hold = True.
+Active **DualONNX-1D v1.2.0** via 16 → 12 projection · Shadow **TriONNX v2.2.0** · policy_version `1.1` · HOLD_MODEL_PROMOTION · non_gating_while_hold = True.
 
 All 88,581 held-out events, in four equal elapsed-time intervals. Tied timestamps stay together. Observed first and last seconds are shown. The fixed reference is the later Validation subwindow (40,380 rows). The gap before Holdout is 259,249 s.
 
@@ -10,12 +10,48 @@ Frozen 16-column schema `0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273
 
 | Window | Event seconds | Rows | Schema | Max missing delta (pp) | Max velocity KS | Max zero-rate delta (pp) | log1p(amount) PSI | Amount KS p | Score KS |
 |---|---|---:|---|---:|---:|---:|---:|---:|---:|
-| W1 | 13151880..13816672 | 23,725 | PASS | 2.8904 | 0.062957 | 4.2110 | 0.001889 | 0.0007195 | 0.008098 |
-| W2 | 13816752..14481468 | 22,358 | PASS | 2.3913 | 0.085835 | 8.5835 | 0.004596 | 0.002817 | 0.042259 |
-| W3 | 14481550..15145773 | 22,604 | PASS | 4.1579 | 0.078959 | 7.8959 | 0.003867 | 0.003491 | 0.025364 |
-| W4 | 15146326..15811131 | 19,894 | PASS | 0.2608 | 0.019126 | 1.9126 | 0.002260 | 0.008789 | 0.025282 |
+| W1 | 13151880..13816672 | 23,725 | PASS | 2.8904 | 0.062957 | 4.2110 | 0.001889 | 0.0007195 | 0.009205 |
+| W2 | 13816752..14481468 | 22,358 | PASS | 2.3913 | 0.085835 | 8.5835 | 0.004596 | 0.002817 | 0.040432 |
+| W3 | 14481550..15145773 | 22,604 | PASS | 4.1579 | 0.078959 | 7.8959 | 0.003867 | 0.003491 | 0.020328 |
+| W4 | 15146326..15811131 | 19,894 | PASS | 0.2608 | 0.019126 | 1.9126 | 0.002260 | 0.008789 | 0.020929 |
 
-Missingness includes imputation sentinels. Maxima are absolute. Zero velocity includes legitimate cold starts. Amount PSI uses fixed log1p reference deciles with ties merged and a 1e-6 probability floor. KS is the two-sample statistic except for the Evidently amount p-value. Score KS is informational and cannot establish fraud accuracy.
+Missingness includes imputation sentinels. Maxima are absolute. Zero velocity includes legitimate cold starts. Amount PSI uses fixed log1p reference deciles with ties merged and a 1e-6 probability floor. KS is the two-sample statistic except for the two-sided SciPy amount p-value. Score KS is informational and cannot establish fraud accuracy.
+
+## Fourth leg · realized calibration of the active Champion
+
+The distribution checks above cover input quality and history, amounts and scores. The fourth leg uses final IEEE-CIS labels. ECE measures overall calibration. Bias divides the predicted fraud mass at USD 500 and above by the observed number of frauds there. A ratio outside [0.85, 1.15] triggers a diagnostic alert. A zero denominator is inconclusive.
+
+| Window | Rows ≥ 500 | Frauds ≥ 500 | Realized ECE | Bias ≥ 500 | Alert | Policy v1.1 loss USD |
+|---|---:|---:|---:|---:|---|---:|
+| W1 | 1,020 | 39 | 0.007255 | 1.133759 | No | 60,466.734 |
+| W2 | 868 | 44 | 0.009229 | 0.889836 | No | 55,162.924 |
+| W3 | 924 | 53 | 0.005408 | 0.815292 | Yes | 60,056.846 |
+| W4 | 938 | 82 | 0.006503 | 0.571226 | Yes | 66,353.264 |
+
+The largest score KS distance was 0.040432 in W2. High-amount underprediction appeared later despite low overall ECE. These diagnostics do not authorize a model switch.
+
+## Separate forward response experiment · W3 → W4
+
+IEEE-CIS provides final labels without observation timestamps. The [simulation](../../ml/src/drift_monitor.py) admits a source label only if its assumed availability is strictly before the first event in the next window. It uses the shared [Smooth fit](../../ml/src/evaluate_v2_2.py) on active scores and amounts from that source alone. Target outcomes never select the intervention.
+
+**Availability at window close.** W1 and W2 were inside the interval. W3 triggered a fit on 22,604 rows assumed labeled by second 15,145,773. W4 started at 15,146,326. No W5 exists to evaluate the W4 alert.
+
+| W4 scenario | ECE | Bias ≥ 500 | Loss USD | Δ USD |
+|---|---:|---:|---:|---:|
+| Static v1.2 | 0.006503 | 0.571226 | 66,353.264 | 0 |
+| Recalibrated on W3 | 0.007758 | 0.472883 | 66,595.398 | +242.134 |
+
+The intervention increased loss by **USD 242.134** and worsened both calibration measures. It was never applied to serving or the selection process.
+
+**PSMT 30 days.** With `matured_at = event_time + 30 × 86400`, no preceding window had mature labels at the next window's start. The result is an empty set of interventions. There is no estimated operational effect under this clock. The window-close experiment cannot establish a causal benefit.
+
+## Reproduction and numeric compatibility
+
+```powershell
+uv run --locked --all-groups python -W error -m ml.src.drift_monitor --v22
+```
+
+The command checks the lock, score receipt, replay checksum, release role and row alignment, then writes `ml/data/processed/v22/drift.json`. It reads cached Holdout scores and computes reference scores on late Validation. The amount test now calls SciPy directly on float64 log amounts. The former `evidently.legacy` wrapper called the same two-sample KS test. Replay JSON before and after the change had identical SHA-256 `f29c3f339a513966fda600c3e192e16efa904bf10e8de73fac81f4b99bbc88ae`. The [separate live drill](../../tests/test_stream_replay.py) uses synthetic traffic.
 
 ## Per-feature trajectory
 

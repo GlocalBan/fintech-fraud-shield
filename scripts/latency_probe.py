@@ -1,5 +1,6 @@
 """Opt-in instrumentation for the isolated benchmark process only."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -26,19 +27,37 @@ def phase(name):
 def install(state):
     db = state.db
     engine = db.engine.sync_engine
-    transaction = db.transaction
+    pool = engine.pool
     lookup = state.store.lookup
+    velocity = state.store.velocity
+    transaction = db.transaction
+    from backend.app.services import scoring_service
+
+    score = scoring_service.score
+
+    async def timed_score(*args, **kwargs):
+        with phase("score_wall_ms"):
+            return await score(*args, **kwargs)
+
+    scoring_service.score = timed_score
 
     @asynccontextmanager
     async def timed_tx():
-        row = _current.get()
-        name = "db_tx2_projected" if row is not None and "db_tx1_total" in row else "db_tx1_total"
-        with phase(name):
+        with phase("db_scope_ms"):
             async with transaction() as session:
                 yield session
-                commit = perf_counter_ns()
+                mark = perf_counter_ns()
+            row = _current.get()
             if row is not None:
-                row[name + "_commit"] = (perf_counter_ns() - commit) / 1e6
+                row["tx_exit_ms"] = row.get("tx_exit_ms", 0) + (perf_counter_ns() - mark) / 1e6
+
+    db.transaction = timed_tx
+
+    async def timed_velocity(**kw):
+        with phase("redis_wall_ms"):
+            return await velocity(**kw)
+
+    state.store.velocity = timed_velocity
 
     async def timed_lookup(**kw):
         with phase("redis_read" if kw.get("read_only") else "redis_write"):
@@ -53,7 +72,30 @@ def install(state):
 
         setattr(obj, method, timed)
 
-    db.transaction = timed_tx
+    wrap(pool, "connect", "pool_checkout_ms")
+    wrap(engine.dialect, "do_commit", "tx_commit_ms")
+
+    @event.listens_for(pool, "checkout")
+    def checkout(connection, record, proxy):
+        record.info["held_since"] = perf_counter_ns()
+
+    @event.listens_for(pool, "checkin")
+    def checkin(connection, record):
+        row = _current.get()
+        start = record.info.pop("held_since", None)
+        if row is not None and start is not None:
+            row["db_conn_hold_ms"] += (perf_counter_ns() - start) / 1e6
+
+    # Isolated probe process. Capture dispatch and resumption separately from kernel time.
+    to_thread = asyncio.to_thread
+
+    async def dispatched(fn, *args, **kwargs):
+        if fn in (state.registry.predict, state.registry.reasons):
+            with phase("inference_wall_ms" if fn == state.registry.predict else "shap_ms"):
+                return await to_thread(fn, *args, **kwargs)
+        return await to_thread(fn, *args, **kwargs)
+
+    asyncio.to_thread = dispatched
     state.store.lookup = timed_lookup
     wrap(state.registry, "predict", "onnx_infer")
     wrap(state.registry, "reasons", "shap")
@@ -74,7 +116,7 @@ def install(state):
         if row is not None:
             label = (
                 "claim"
-                if sql.startswith("INSERT INTO transactions")
+                if "INSERT INTO transactions" in sql
                 else "history"
                 if sql.startswith("SELECT")
                 else "project"
@@ -91,17 +133,31 @@ def profiled(app):
         if not getattr(app.state, "profiled", False):
             install(app.state)
             app.state.profiled = True
-        row = {"sql": 0, "pool_ping": 0.0}
+        row = dict.fromkeys(("pool_ping", "db_conn_hold_ms", "shap_ms", "event_loop_lag_ms"), 0.0)
+        row["sql"] = 0
+        start = perf_counter_ns()
+        loop = asyncio.get_running_loop()
+
+        def sample(target):
+            nonlocal timer
+            row["event_loop_lag_ms"] = max(row["event_loop_lag_ms"], (loop.time() - target) * 1000)
+            target = loop.time() + 0.005
+            timer = loop.call_at(target, sample, target)
+
+        due = loop.time() + 0.005
+        timer = loop.call_at(due, sample, due)
         token = _current.set(row)
 
         async def report(message):
             if message["type"] == "http.response.start":
+                row["server_ms"] = (perf_counter_ns() - start) / 1e6
                 message["headers"].append((b"x-benchmark", json.dumps(row).encode("ascii")))
             await send(message)
 
         try:
             await app(scope, receive, report)
         finally:
+            timer.cancel()
             _current.reset(token)
 
     return handle

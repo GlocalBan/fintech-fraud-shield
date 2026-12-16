@@ -12,7 +12,7 @@ from sqlalchemy import select
 from backend.app.db.models import ConsumedScoringEvent, FraudPrediction, Transaction
 from shared.feature_spec import SCHEMA_HASH, load_feature_spec
 
-Mode = Literal["strict_cohort", "inverse_maturity_weighted"]
+Mode = Literal["strict_cohort", "inverse_maturity_weighted", "selective_ips"]
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,8 @@ class Observation:
     observed_label: bool | None
     label_observed_at: datetime | None
     features: tuple[float, ...] = ()
+    decision: str = "APPROVE"
+    propensity: float | None = None
 
 
 @dataclass(frozen=True)
@@ -78,7 +80,7 @@ def build_dataset(
     """Treat absence as a negative only after PSMT. Never expose future labels in returned samples."""
     ref = utc(reference_time)
     window = horizon(psmt_days)
-    if mode not in ("strict_cohort", "inverse_maturity_weighted"):
+    if mode not in ("strict_cohort", "inverse_maturity_weighted", "selective_ips"):
         raise ValueError("Invalid feedback settings")
     seen = set()
     mature = []
@@ -99,15 +101,32 @@ def build_dataset(
         age = ref - event
         if age < timedelta(0):
             continue
+        if row.decision not in ("APPROVE", "REVIEW", "BLOCK"):
+            raise ValueError("Unknown authorization decision")
+        # An authorization denied before settlement is censored even after PSMT.
+        if row.decision == "BLOCK":
+            continue
+        weight = 1.0
+        if mode == "selective_ips":
+            if age < window or observed is None or observed > ref:
+                continue
+            p = row.propensity
+            if p is None or isinstance(p, bool) or not isfinite(p) or not 0 < p <= 1:
+                raise ValueError("Missing or invalid authorization propensity")
+            weight = min(20.0, 1 / max(0.05, p))
         positive = bool(row.observed_label and observed is not None and observed <= ref)
         if age >= window:
-            mature.append(Sample(row.transaction_id, event, int(positive), row.features, 1.0, False, 1.0))
+            mature.append(Sample(row.transaction_id, event, int(positive), row.features, weight, False, 1.0))
             if positive and observed is not None:
                 delays.append(observed - event)
         elif positive and mode == "inverse_maturity_weighted":
             early.append((row, age))
 
     samples = mature
+    if mode == "selective_ips" and mature:
+        # Hájek normalization preserves the observed sample size.
+        scale = len(mature) / fsum(s.weight for s in mature)
+        samples = [replace(s, weight=s.weight * scale) for s in mature]
     n, k = len(mature), len(delays)
     # Calibrate inverse weights within the positive class. Preserve the mature
     # positive mass k and negative mass n-k exactly, with no synthetic negatives.
@@ -126,7 +145,14 @@ def build_dataset(
     return Cohort(ref, psmt_days, mode, tuple(samples), n, k, len(seen) - len(samples))
 
 
-async def load_dataset(db, reference_time: datetime, *, psmt_days: int = 30, mode: Mode = "strict_cohort") -> Cohort:
+async def load_dataset(
+    db,
+    reference_time: datetime,
+    *,
+    psmt_days: int = 30,
+    mode: Mode = "strict_cohort",
+    authorization_propensities: dict[str, float] | None = None,
+) -> Cohort:
     """Join at transaction identity. Use order time, never consumer arrival time, to compute age."""
     ref = utc(reference_time)
     sink, pred = ConsumedScoringEvent, FraudPrediction
@@ -138,6 +164,7 @@ async def load_dataset(db, reference_time: datetime, *, psmt_days: int = 30, mod
             sink.label_observed_at,
             sink.payload["schema_hash"].astext,
             pred.feature_vector,
+            pred.decision,
         )
         .select_from(sink)
         .join(Transaction, Transaction.id == sink.transaction_id)
@@ -147,8 +174,10 @@ async def load_dataset(db, reference_time: datetime, *, psmt_days: int = 30, mod
     width = len(load_feature_spec().contract["x-model-feature-order"])
     rows = []
     async with db.session() as session:
-        async for uid, event, label, seen, schema, features in await session.stream(query):
+        async for uid, event, label, seen, schema, features, decision in await session.stream(query):
             if schema != SCHEMA_HASH or not features or len(features) != width or not all(map(isfinite, features)):
                 raise ValueError("Expected a frozen scoring-time feature vector")
-            rows.append(Observation(str(uid), event, label, seen, tuple(features)))
+            # Only logged as-of propensities are eligible. A fraud score is not an authorization probability.
+            propensity = (authorization_propensities or {}).get(str(uid))
+            rows.append(Observation(str(uid), event, label, seen, tuple(features), decision, propensity))
     return build_dataset(rows, ref, psmt_days=psmt_days, mode=mode)

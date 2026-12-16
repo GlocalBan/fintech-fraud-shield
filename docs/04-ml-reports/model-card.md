@@ -1,4 +1,84 @@
-# Fraud scoring model card · WAVE_11 / PR-13
+# Fraud scoring model card · WAVE_12 / PR-14
+
+## v2.2.0 · HOLD_MODEL_PROMOTION
+
+Keep **v1.2.0 DualONNX-1D (60/40)** active. The v2.2.0 candidate passed 7/7 checks but cost USD 7,948.196 more than the incumbent under policy v1.1. It runs in shadow on the same 16-column snapshot. [ADR-007](../02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) describes the verified 12-column projection and [release manifest](../../backend/app/ml/release.json).
+
+### Forward selection before Holdout
+
+The [evaluation pipeline](../../ml/src/evaluate_v2_2.py) used 16 contracted inputs. Each expanding fold trained unweighted LightGBM, XGBoost and a fresh TabResNet-MLP. The neural runs used an isolated Python 3.12 environment on RTX 4070 CUDA device 0. Each adjacent split leaves at least 259,200 seconds between periods. The archived v2.0 neural model only entered a separate 40,380-row late-Validation comparison after selection. Reusing a network trained through the earlier folds would invalidate their scores.
+
+| Fold | Train rows | Calibration rows | Evaluation rows | Last Train / first calibration second | Last calibration / first evaluation second | Selected loss USD |
+|---|---:|---:|---:|---|---|---:|
+| F1 | 323511 | 31053 | 39531 | 8016087 / 8275288 | 9130260 / 9389501 | 132,843.590 |
+| F2 | 367066 | 29178 | 39531 | 9130260 / 9389501 | 10208809 / 10468027 | 110,137.330 |
+| F3 | 404722 | 31338 | 39532 | 10208809 / 10468027 | 11374446 / 11633653 | 107,674.628 |
+
+The grid compared four LightGBM shares (0.4, 0.5, 0.6, 0.7) within the tree blend, with either 0% or 20% neural weight and either 1D or Smooth calibration. Among 16 choices, TriONNX 40/40/20 Smooth minimized mean loss plus 0.5 times the population standard deviation. Mean USD 116,885.183 and SD 11,328.998 gave 122,549.682. DualONNX 60/40 Smooth scored 122,679.802. The margin is small relative to variation across three folds.
+
+Final fitting used 403,214 Train and 80,760 Validation rows. For raw probability blend `p` and amount `A` in USD, the shared L2 logistic fit uses `alpha=1.0`. Its saved Validation center keeps the serving computation scalar and continuous at USD 500.
+
+```text
+s = logit(clip(p, 1e-6, 1 - 1e-6))
+x = log1p(min(A, 5000)) - 4.3771518176622815
+logit(p_cal) = 0.5030385881 + 1.1426106903 * s + 0.0684410817 * x
+```
+
+The Validation selection SHA-256 was `ad650f95dea55cbebe7d291c27ccde8a72f5390eb1b760451ed418854133e7bd` before the only v2.2 Holdout pass. The score receipt binds this digest. The cached prediction archive SHA-256 is `cacd7999d4a084c117c1cec4f2e3f9e0f909a7db1f3c3be1f3886cf53cb76b7a`. The replay and cost decomposition below use those saved predictions.
+
+### IEEE-CIS · 88,581 chronological pairs
+
+Costs use observed labels, policy v1.1 and zero queue penalty. CP@100 measures card precision. A/R/B denote APPROVE, REVIEW and BLOCK. Bias is predicted fraud mass divided by observed fraud count for transactions of at least USD 500. The last column gives isolated p95 milliseconds for inference and attribution. v1.2 and v2.2 timings use this release's Validation harness. v2.0 and v2.1 retain the earlier export measurements.
+
+| Version | PR-AUC | CP@100 | Loss USD | Δ vs v1.2 | Bias ≥ 500 | A / R / B % | ECE | Brier | ONNX / attribution |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| v1.2.0 | 0.201642 | 76% | 242,039.768 | 0.000 | 0.795506 | 80.490 / 18.801 / 0.709 | 0.004580 | 0.030527 | 0.546250 / 2.557625 |
+| v2.0.0 | 0.207288 | 79% | 243,470.814 | +1,431.046 | 0.805398 | 80.667 / 18.540 / 0.792 | 0.005095 | 0.030647 | 0.390895 / 0.381025 |
+| v2.1.0 | 0.195022 | 74% | 245,574.894 | +3,535.126 | 1.119126 | 81.836 / 17.287 / 0.877 | 0.003522 | 0.030667 | 0.044900 / 0.374050 |
+| v2.2.0 | 0.196999 | 77% | 249,987.964 | +7,948.196 | 0.970533 | 80.364 / 18.545 / 1.092 | 0.004948 | 0.031032 | 0.739255 / 2.232530 |
+
+All seven checks passed for PR-AUC, comparison to Logistic, comparison to always approving, action limits, ONNX, policy parity and slice guardrails. Promotion also requires loss strictly below USD 242,039.768. A paired 1,000-resample bootstrap gave a 95% PR-AUC interval of [0.183163, 0.210505] for TriONNX and [0.102249, 0.126024] for its difference versus Logistic. This does not establish superiority to the incumbent.
+
+**Separate mSPRT.** For 88,581 pairs the mean saving was −0.089728 USD per transaction, log Λ = −6.527704, pₙ = 1.000000 and lower bound = −0.372419 USD. The verdict was `KEEP_CHAMPION`. The release rule uses the seven checks and absolute loss independently of this retrospective diagnostic.
+
+### Why the improved bias ratio did not lower loss
+
+In the USD 500+ group, 218 of 3,750 transactions were fraudulent (5.8133%). The mean forecast rose from 4.6245% to 5.6420%, taking bias from 0.7955 to 0.9705. A correct total can still put risk on the wrong transactions. Global PR-AUC fell from 0.201642 to 0.196999 even though CP@100 rose one point. The policy also depends on amount and the action boundaries. The change in ranking is consistent with higher loss, but aggregate metrics alone cannot establish its cause.
+
+| Decision | Count v1.2 → v2.2 | Fraud count v1.2 → v2.2 | Loss v1.2 → v2.2 (USD) | Δ USD |
+|---|---:|---:|---:|---:|
+| APPROVE | 71,299 → 71,187 | 1,609 → 1,682 | 91,299.280 → 97,446.490 | +6,147.210 |
+| REVIEW | 16,654 → 16,427 | 1,297 → 1,110 | 139,465.488 → 135,641.474 | −3,824.014 |
+| BLOCK | 628 → 967 | 177 → 291 | 11,275.000 → 16,900.000 | +5,625.000 |
+
+The additional 73 approved frauds and 225 extra legitimate blocks outweighed review savings. By amount the same USD 7,948.196 splits into −126.318 below 25, +36.454 in [25, 100), +6,182.260 in [100, 500) and +1,855.800 at 500 and above. The largest increase occurred **below** the high-amount slice.
+
+### Stability by elapsed-time window
+
+Bias and ECE pairs show v1.2 then v2.2. The alert uses the active model's high-amount interval [0.85, 1.15].
+
+| Window | Rows | v1.2 loss USD | v2.2 loss USD | Δ USD | Bias ≥ 500 | ECE | Alert |
+|---|---:|---:|---:|---:|---:|---:|---|
+| W1 | 23,725 | 60,466.734 | 61,548.270 | +1,081.536 | 1.133759 / 1.314027 | 0.007255 / 0.006131 | No |
+| W2 | 22,358 | 55,162.924 | 56,734.660 | +1,571.736 | 0.889836 / 1.045283 | 0.009229 / 0.008538 | No |
+| W3 | 22,604 | 60,056.846 | 65,289.952 | +5,233.106 | 0.815292 / 1.013813 | 0.005408 / 0.011868 | Yes |
+| W4 | 19,894 | 66,353.264 | 66,415.082 | +61.818 | 0.571226 / 0.739080 | 0.006503 / 0.009478 | Yes |
+
+TriONNX lost in all four intervals. W3 accounts for USD 5,233.106 of the excess. W4 was close despite underprediction in both models. The [drift report](drift-report.md) separates future-window recalibration from candidate selection.
+
+### Export and explanation scope
+
+Validation maximum absolute native-to-ONNX errors were 3.387e-7 (LightGBM), 8.941e-8 (XGBoost), 7.147e-7 (TabResNet) and 2.514e-7 after calibration. Scalar calibration p95 was 0.004505 ms over 1,000 calls. The projected v1.2 inputs matched exactly and the historical native-to-runtime score difference was at most 1.376e-6. The 12-feature model reproduced USD 242,039.768.
+
+The 16-feature composite uses exact interventional TreeSHAP for the two trees. The neural term averages two opposite feature insertion orders from the background. Both the tree and composite implementation errors against their respective references were 0.0. The neural approximation does not enumerate all Shapley permutations. Contributions are raw model diagnostics, with no claim of exact additivity through nonlinear calibration.
+
+### Adaptive Holdout Reuse Disclosure
+
+Successive releases examined the same chronological Holdout. Earlier outcomes influenced the choice of future experiments. The one-pass receipt prevents repeat scoring within this release, while cross-release adaptation can still bias comparisons and intervals. Loss is simulated on observed labels. Production savings, delayed-label behavior and the relative ranking require a new forward cohort with mature labels.
+
+---
+
+# Historical model card · WAVE_11 / PR-13
 
 ## v2.1.0 · HOLD_MODEL_PROMOTION
 

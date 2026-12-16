@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     failure_threshold: int = Field(default=5, gt=0)
     recovery_timeout_sec: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
-    model_artifacts_dir: Path = Field(default=ROOT / "ml/artifacts/v20", validation_alias="MODEL_ARTIFACTS_DIR")
+    model_artifacts_dir: Path = Field(default=ROOT / "ml/artifacts/v22/runtime", validation_alias="MODEL_ARTIFACTS_DIR")
 
     @model_validator(mode="after")
     def pool_budget(self):

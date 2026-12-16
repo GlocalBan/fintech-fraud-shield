@@ -1,4 +1,15 @@
-# Learned patterns · WAVE_03 to WAVE_11
+# Learned patterns · WAVE_03 to WAVE_12
+
+## WAVE_12 · Verify the decision end to end
+
+- **Measure the deployed pair.** Validate both artifact digests, log both model IDs, check that active and shadow share one feature array and compare the projected model to its native reference. The [release ADR](adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) records the deployment boundary.
+- **Bound stale configuration.** A digest derived from committed state survives Redis key loss. Use SETNX for recovery, publish after commit on changes and cap local reuse at five seconds. Test cache loss separately from an unavailable Redis server.
+- **Account for waiting.** Mean exclusive request intervals add up. Independent medians and nested connection timers do not. At c=50 the measured routing reduction coexisted with longer connection holds and commits. See the [phase tables](../03-performance/latency-benchmark-report.md).
+- **Separate calibration from selection.** Train each neural fold only on its own past. With TriONNX the high-amount bias approached one while cost increased in every time window. Report losses by action and amount alongside ranking and calibration.
+- **Use observed outcomes.** [Selective IPS](../../ml/src/label_maturity.py) excludes BLOCK in every mode. The IPS mode requires observed mature APPROVE or REVIEW labels and externally supplied authorization propensities. Use `min(20, 1 / max(0.05, p))` and normalize to the observed sample count. In the [controlled cohort](../../tests/test_final_v22.py), 80 of 200 rows were censored. The observed prevalence was 15% and the weighted estimate recovered the known 25%. This depends on overlap and valid propensities. Clipping can bias the estimate and cannot recover a stratum with no observed outcomes.
+- **Respect observation time.** Even under immediate labels, recalibration from W3 increased W4 loss by USD 242.134. Under 30-day PSMT there was no eligible adjacent-window update. Leave the active policy unchanged.
+
+## Earlier waves
 
 ## [LEARNED_PATTERN: Amount-Weighted-Tail-Overfit]
 
@@ -47,9 +58,9 @@ The [live drill](../../tests/test_stream_replay.py) injects lost acknowledgement
 
 ## [LEARNED_PATTERN: Drift-Monitoring-Under-Hold]
 
-Use the [drift report](../04-ml-reports/drift-report.md) to inspect schema and missingness, card/device velocity, and reference-decile PSI on log1p(amount). Evidently supplies the monetary KS p-value. SciPy supplies descriptive KS distances. Repeated entities and a small synthetic sample limit inference. Score drift is informational only while HOLD is active. No metric promotes a model or alters thresholds.
+Use the [drift report](../04-ml-reports/drift-report.md) to inspect schema and missingness, card/device velocity, and reference-decile PSI on log1p(amount). SciPy supplies the two-sided monetary KS p-value and descriptive KS distances. Repeated entities and a small synthetic sample limit inference. Score drift is informational only while HOLD is active. No metric promotes a model or alters thresholds.
 
-The worker reads up to 10,000 latest sink events joined to local prediction snapshots. It rejects missing pre-migration vectors, mismatched schemas and model windows that do not match the packed Champion. Supply an appropriate baseline before monitoring another version. Keep `observed_label` and `label_observed_at` null until the v1.1 outcome is observed. Never treat a pending label as a negative.
+The separate ML monitoring process reads up to 10,000 latest sink events joined to local prediction snapshots. It rejects missing pre-migration vectors, mismatched schemas and model windows that do not match the packed Champion. Supply an appropriate baseline before monitoring another version. Keep `observed_label` and `label_observed_at` null until the v1.1 outcome is observed. Never treat a pending label as a negative.
 
 ## [LEARNED_PATTERN: Claim-Lease-Ack-No-Network-In-DB-Tx]
 

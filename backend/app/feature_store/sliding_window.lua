@@ -7,13 +7,25 @@ local floor_usd, read_only = tonumber(ARGV[9]), ARGV[10] == '1'
 -- KEYS[5] is present for a scoring probe or the projection of a committed
 -- action. History-only backfill has no queue side effects.
 local price, ewma, target, step, cap
-if KEYS[5] then
+if ARGV[13] and ARGV[13] ~= '' then
     target, step, cap = tonumber(ARGV[13]), tonumber(ARGV[14]), tonumber(ARGV[15])
     local state = redis.call('HMGET', KEYS[5], 'lambda', 'ewma')
     price = math.min(cap, math.max(0, tonumber(state[1]) or 0))
     ewma = tonumber(state[2]) or 0
 end
 local mail, edge_limit = ARGV[11], tonumber(ARGV[12])
+-- A per-card lease covers the speculative read through committed projection.
+-- It never serializes unrelated cards that share a domain or device.
+local owner = ARGV[17]
+if owner then
+    local prior = redis.call("GET", KEYS[7])
+    if read_only then
+        if prior and prior ~= owner then return {"busy"} end
+        redis.call("SET", KEYS[7], owner, "PX", 30000)
+    elseif prior == owner then
+        redis.call("DEL", KEYS[7])
+    end
+end
 local function reply(snapshot)
     if read_only then
         -- Count retained edges as well as eligible visits. Peers at t can
@@ -24,6 +36,7 @@ local function reply(snapshot)
         if mail ~= '' and redis.call('ZCARD', KEYS[4]) >= edge_limit then mask = mask + 4 end
         snapshot[17] = price and string.format('%.17g', price) or 0
         snapshot[18] = mask
+        snapshot[19] = redis.call("GET", KEYS[6]) or ""
     end
     return snapshot
 end
@@ -32,10 +45,10 @@ local receipt = redis.call('GET', KEYS[3])
 if receipt then
     -- A later event may already have pruned the original inclusive lower bound.
     local saved = cmsgpack.unpack(receipt)
-    if saved[1] ~= fingerprint then
+    if saved[1] == fingerprint then return reply(saved[2]) end
+    if not read_only then
         return redis.error_reply('ERR conflicting external_tx_id')
     end
-    return reply(saved[2])
 end
 
 -- Lua's default number-to-string conversion loses low digits of epoch microseconds.
@@ -128,7 +141,7 @@ if not read_only then
     ingest(KEYS[1], device .. '|' .. mail .. '|' .. ARGV[5], lower)
     if device ~= '' then ingest(KEYS[2], card, day_start) end
     if mail ~= '' then ingest(KEYS[4], card, day_start) end
-    if KEYS[5] then
+    if price then
         -- Lua runs atomically. Use the latest price at projection, never the stale read snapshot.
         ewma = 0.9 * ewma + 0.1 * tonumber(ARGV[16])
         local next_price = math.min(cap, math.max(0, price + step * (ewma - target)))

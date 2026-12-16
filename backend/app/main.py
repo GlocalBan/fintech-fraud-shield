@@ -13,7 +13,8 @@ from backend.app.core.idempotency import IdempotencyKeyMiddleware
 from backend.app.core.observability import install_observability
 from backend.app.db.session import Database
 from backend.app.feature_store.redis_online_store import RedisOnlineStore, VelocityIO
-from backend.app.ml.serving import Registry, SchemaMismatch
+from backend.app.ml.serving import SchemaMismatch, load_registry
+from backend.app.services.config_cache import ConfigCache
 from backend.app.services.model_service import active, sync_active_bundle_registry
 from backend.app.services.shadow_runner import ShadowRunner
 
@@ -29,7 +30,7 @@ async def lifespan(app: FastAPI):
     redis = db = shadow = io = None
     try:
         try:
-            state.registry = Registry(settings.model_artifacts_dir)
+            state.registry = load_registry(settings.model_artifacts_dir)
             if settings.database_url is not None:
                 db = state.db = Database(
                     settings.database_url.get_secret_value(),
@@ -62,6 +63,7 @@ async def lifespan(app: FastAPI):
                 )
                 async with db.transaction() as session:
                     await sync_active_bundle_registry(session, state.registry)
+                state.config = ConfigCache(db, state.registry, state.store)
                 shadow = state.shadow = ShadowRunner(db.sessions, state.registry, state.shadow_errors)
                 state.error = None
         except SchemaMismatch:
@@ -91,13 +93,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     install_observability(app)
 
-    @app.middleware("http")
-    async def dependencies(request: Request, call_next):
-        try:
-            return await call_next(request)
-        except (SQLAlchemyError, RedisError, OSError, TimeoutError) as exc:
-            logger.warning("dependency_failed %s", type(exc).__name__)
-            return problem(503)
+    async def unavailable(request: Request, exc: Exception):
+        logger.warning("dependency_failed %s", type(exc).__name__)
+        return problem(503)
+
+    for dependency in (SQLAlchemyError, RedisError, OSError, TimeoutError):
+        app.add_exception_handler(dependency, unavailable)
 
     @app.get("/healthz", include_in_schema=False)
     @app.get("/readyz", include_in_schema=False)

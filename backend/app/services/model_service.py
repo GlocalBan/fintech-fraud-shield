@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import String, func, literal_column, select, text
+from sqlalchemy import String, literal_column, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import ModelVersion, RiskRule
@@ -124,7 +124,7 @@ async def seed(session, registry):
                     threshold_block=thresholds["threshold_block"],
                 )
             )
-    elif registry.ensemble is not None:
+    elif registry.ensemble is not None and "release_v20" in registry.meta:
         await upgrade_rc1(session, registry)
     # Policy v1 enables no hard rules. Templates are inert until explicitly configured.
     for key, priority, action in (("HARD_BLOCK", 0, "BLOCK"), ("FORCE_REVIEW", 1, "REVIEW")):
@@ -171,34 +171,6 @@ class ActiveSnapshot:
 # every UPDATE, including external schema fixes and swaps from other API replicas.
 _XMIN = literal_column("model_versions.xmin::text", String)
 _LIVE = ModelVersion.state.in_(("CHAMPION", "CHALLENGER"))
-MODEL_REVISION = (
-    select(func.jsonb_object_agg(ModelVersion.state, func.jsonb_build_array(ModelVersion.model_version, _XMIN)))
-    .where(_LIVE)
-    .scalar_subquery()
-)
-
-
-async def scoring_models(session, registry, revision):
-    cached = registry.active_snapshot
-    key = tuple(sorted((state, *pair) for state, pair in (revision or {}).items()))
-    if cached is not None and cached.revision == key:
-        return cached
-    # Only immutable, validated data crosses session boundaries. Read the actual
-    # revision with the metadata in case an admin committed between statements.
-    rows = (await session.execute(select(ModelVersion, _XMIN).where(_LIVE))).all()
-    models = {m.state: ScoringModel(m.model_version, m.schema_hash, m.artifact_uri) for m, _ in rows}
-    if "CHAMPION" not in models:
-        raise HTTPException(503)
-    current = models["CHAMPION"]
-    snapshot = ActiveSnapshot(
-        tuple(sorted((m.state, m.model_version, xmin) for m, xmin in rows)),
-        current,
-        artifact(current, registry),
-        models.get("CHALLENGER"),
-    )
-    if registry.active_snapshot is cached:
-        registry.active_snapshot = snapshot
-    return snapshot
 
 
 async def active(session, registry):
@@ -228,6 +200,8 @@ async def swap(session, registry, version, rollback=False):
     if rollback and not new.model_version.startswith("rollback-"):
         raise HTTPException(409)
     role = artifact(new, registry)
+    if hasattr(registry, "members") and role != "champion":
+        raise HTTPException(409, "Release gate holds the shadow model")
     if ("champion" if role == "baseline" else role) not in registry.explainers:
         raise HTTPException(503)
     old.state = transition("model-lifecycle", old.state, "retire")

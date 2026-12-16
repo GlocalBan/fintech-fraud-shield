@@ -29,6 +29,32 @@ def full_projection(counts, n):
     return counts == f"{n}|{n}|{n}"
 
 
+def summarize(row, elapsed):
+    # Partition each request before aggregation. Hold and lag overlap the timed phases.
+    row["total_http_ms"] = elapsed
+    row["transport_ms"] = elapsed - row["server_ms"]
+    exclusive = (
+        "pool_checkout_ms",
+        "tx_commit_ms",
+        "claim",
+        "history",
+        "persist",
+        "project",
+        "redis_read",
+        "redis_write",
+        "inference_wall_ms",
+        "shap_ms",
+        "metrics",
+        "shadow_enqueue",
+    )
+    row["residual_ms"] = row["server_ms"] - sum(row.get(k, 0) for k in exclusive)
+    if "score_wall_ms" in row:
+        row["routing_ms"] = row["server_ms"] - row["score_wall_ms"] - row.get("metrics", 0)
+        row["redis_dispatch_ms"] = row["redis_wall_ms"] - row.get("redis_read", 0) - row.get("redis_write", 0)
+        row["tx_cleanup_ms"] = row["tx_exit_ms"] - row.get("tx_commit_ms", 0)
+        row["other_ms"] = row["residual_ms"] - row["routing_ms"] - row["redis_dispatch_ms"] - row["tx_cleanup_ms"]
+
+
 async def disk_client(args):
     import os
     from concurrent.futures import ThreadPoolExecutor
@@ -120,11 +146,22 @@ async def disk_client(args):
                         failed |= not disk_ok(errors, degraded, peak, args.pool_cap)
                         if phase == "load":
                             if args.profile:
+                                for row, elapsed_ms in zip(profiles, times, strict=True):
+                                    if row:
+                                        summarize(row, elapsed_ms)
                                 keys = sorted(set().union(*profiles))
                                 stats = {
                                     k: np.percentile([r.get(k, 0) for r in profiles], [50, 95]).round(4).tolist()
                                     for k in keys
                                 }
+                                print(
+                                    "MEANS",
+                                    level,
+                                    json.dumps(
+                                        {k: round(float(np.mean([r.get(k, 0) for r in profiles])), 4) for k in keys}
+                                    ),
+                                    flush=True,
+                                )
                                 print("PROFILE", level, "email_waiters_peak", waiting, json.dumps(stats), flush=True)
                             p50, p95, p99 = np.percentile(times, [50, 95, 99])
                             print(
@@ -256,10 +293,11 @@ async def workload(args, request):
 async def measure(settings, args):
     import httpx
 
+    from backend.app.core.config import Settings
     from backend.app.main import create_app
     from scripts.latency_probe import profiled
 
-    app = create_app(settings)
+    app = create_app(settings.model_copy(update={"model_artifacts_dir": Settings().model_artifacts_dir}))
     transport = httpx.ASGITransport(app=profiled(app) if args.profile else app)
     async with (
         app.router.lifespan_context(app),
@@ -272,6 +310,12 @@ async def measure(settings, args):
             response.raise_for_status()
             return response.json(), response.headers
 
+        print(
+            "ASGI roles",
+            app.state.registry.meta["champion_family"],
+            app.state.registry.meta["challenger_family"],
+            flush=True,
+        )
         status = await workload(args, request)
         await asyncio.wait_for(app.state.shadow.queue.join(), timeout=30)
         if app.state.shadow_errors._value.get():
@@ -467,6 +511,10 @@ def container(args):
             allowed=(0, 1),
         )
         print(result.stdout, flush=True)
+        pair = query("""SELECT f.model_version, s.model_version, count(*)
+            FROM fraud_predictions f JOIN shadow_predictions s USING(transaction_id)
+            GROUP BY 1,2 ORDER BY 1,2""")
+        print("primary/shadow sample", pair, flush=True)
         if result.stdout.count("p95=") != (len(args.concurrency) if disk else args.runs * 3):
             raise RuntimeError("Incomplete HTTP benchmark: " + result.stderr[-600:])
         if disk:

@@ -6,15 +6,16 @@ from decimal import Decimal
 from functools import lru_cache
 from time import perf_counter
 from typing import cast
+from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import Table, bindparam, false, func, or_, select, text, update
 from sqlalchemy import insert as core_insert
 from sqlalchemy.dialects.postgresql import insert
 
-from backend.app.db.models import FraudPrediction, ReviewCase, RiskRule, ScoringOutbox, Transaction
+from backend.app.db.models import FraudPrediction, ModelVersion, ReviewCase, ScoringOutbox, Transaction
 from backend.app.ml.serving import weights_of
-from backend.app.services.model_service import MODEL_REVISION, artifact, policy_audit, scoring_models
+from backend.app.services.model_service import artifact, policy_audit
 from backend.app.services.rule_engine import guard_reason, match_rule
 from shared.feature_spec import EDGE_CAP, SCHEMA_HASH, email_key
 
@@ -51,19 +52,21 @@ def rule_dict(rule):
     }
 
 
-async def project(session, store, condition):
-    # Serialize retries with the post-commit publisher. A crash between Lua and SQL is idempotent.
+async def project(db, store, condition):
+    # The Lua receipt makes concurrent projectors idempotent. Release SQL before network I/O.
     pending = (
         select(ScoringOutbox, Transaction)
         .join(Transaction)
         .where(~ScoringOutbox.projected, condition)
         .order_by(Transaction.tx_timestamp, Transaction.id)
-        .with_for_update(of=ScoringOutbox)
     )
-    for event, tx in (await session.execute(pending)).all():
+    async with db.session() as session:
+        rows = (await session.execute(pending)).all()
+    for event, tx in rows:
         if await store.velocity(**history_args(tx), decision=event.payload.get("decision")) is None:
             return False
-        event.projected = True
+        async with db.transaction() as session:
+            await session.execute(MARK_PROJECTED, {"tx_id": tx.id})
     return True
 
 
@@ -133,20 +136,17 @@ def history_query(has_device, has_domain):
         bindparam("now"),
     )
     pending = select(ScoringOutbox.transaction_id).join(Transaction).where(~ScoringOutbox.projected, affected).exists()
-    rules = (
-        select(func.jsonb_agg(cast(Table, RiskRule.__table__).table_valued())).where(RiskRule.enabled).scalar_subquery()
-    )
+    valid = select(ModelVersion.schema_hash == SCHEMA_HASH).where(ModelVersion.state == "CHAMPION").scalar_subquery()
     return select(
         func.count().filter(card).label("card_week"),
         func.count().filter(device, day).label("device_day"),
         func.count().filter(mail, day).label("email_day"),
         pending.label("pending"),
-        rules.label("rules"),
-        MODEL_REVISION.label("revision"),
+        valid.label("valid"),
     ).where(*past)
 
 
-async def projected_history(session, store, tx):
+async def projected_history(db, store, tx, history, owner):
     key = email_key(tx.features.get("P_emaildomain"), tx.features.get("addr1"))
     now = tx.tx_timestamp
     params = {
@@ -159,15 +159,27 @@ async def projected_history(session, store, tx):
         "start_week": now - timedelta(days=7),
         "now": now,
     }
-    # A cardinality check detects Redis loss after durable acknowledgement.
-    # Newer committed edges from other cards can already be visible in Redis.
     query = history_query(bool(tx.device_id), bool(key))
-    counts = (await session.execute(query, params)).one()
-    ruleset = [{**r, "all": r["predicates"]} for r in counts.rules or []]
-    fallback = (store.neutral(), ruleset, counts.revision, True)
-    if counts.pending and not await project(session, store, history_filters(**params)[0]):
+    async with db.session() as session:
+        counts = (await session.execute(query, params)).one()
+    if not counts.valid:
+        raise HTTPException(503, "SCHEMA_HASH_MISMATCH")
+    fallback = (store.neutral(), True)
+    if history is None:
         return fallback
+    args = history_args(tx)
 
+    async def refresh():
+        return await store.velocity(**args, read_only=True, check_projection=True, owner=owner)
+
+    if counts.pending:
+        if not await project(db, store, history_filters(**params)[0]):
+            return fallback
+        history = await refresh()
+        if history is None:
+            return fallback
+        if history.get("_busy"):
+            raise HTTPException(503)
     expected = counts.card_week, counts.device_day, counts.email_day
 
     def missing(snapshot):
@@ -177,73 +189,93 @@ async def projected_history(session, store, tx):
             for i, (actual, required) in enumerate(zip(observed, expected, strict=True))
         )
 
-    args = history_args(tx)
-    history = await store.velocity(**args, read_only=True, check_projection=True)
-    if history is None:
-        return fallback
     if missing(history):
         if sum(expected) > 3 * EDGE_CAP:
             raise HTTPException(503)
         past = history_filters(**params)[1]
-        rows = await session.scalars(
-            select(Transaction).where(*past).order_by(Transaction.tx_timestamp, Transaction.id)
-        )
+        async with db.session() as session:
+            rows = (
+                await session.scalars(
+                    select(Transaction).where(*past).order_by(Transaction.tx_timestamp, Transaction.id)
+                )
+            ).all()
         for prior in rows:
             if await store.velocity(**history_args(prior)) is None:
                 return fallback
-        history = await store.velocity(**args, read_only=True, check_projection=True)
+        history = await refresh()
         if history is None:
             return fallback
-        if missing(history):
+        if history.get("_busy") or missing(history):
             raise HTTPException(503)
-    # Simultaneous siblings can fill a set without contributing a single
-    # eligible event. No fallback is needed if the range is complete.
     observed = history["_card_week"], history["device_tx_count_24h"], history["_email_day"]
     if history["cap_hit"] and any(got >= EDGE_CAP or got < need for got, need in zip(observed, expected, strict=True)):
-        await saturated_history(session, history, *history_filters(**params)[1:])
-    for private in ("_card_week", "_email_day", "cap_hit", "_cap_mask"):
+        async with db.session() as session:
+            await saturated_history(session, history, *history_filters(**params)[1:])
+    for private in ("_card_week", "_email_day", "cap_hit", "_cap_mask", "_config_token"):
         del history[private]
-    return history, ruleset, counts.revision, False
+    return history, False
 
 
 def scoring_write(review):
-    # Cache both INSERT ... WITH shapes. Values and UUID defaults are supplied
-    # afresh for each transaction, never shared between concurrent sessions.
-    fields: dict = {
-        "transaction_id": bindparam("tx_id"),
-        "queue_lambda": bindparam("queue_price"),
-        "effective_review_ops_cost": bindparam("review_cost"),
-    }
-    prediction = core_insert(cast(Table, FraudPrediction.__table__)).values(
+    # The claim supplies the only possible row for all dependent inserts.
+    # A uniqueness loser cannot create a prediction, case or outbox entry.
+    table = cast(Table, Transaction.__table__)
+    claim = (
+        insert(table)
+        .values(
+            id=bindparam("tx_id"),
+            idempotency_key=bindparam("idem"),
+            external_tx_id=bindparam("external"),
+            amount=bindparam("usd"),
+            card_uid=bindparam("card"),
+            device_id=bindparam("device"),
+            tx_timestamp=bindparam("stamp"),
+            features=bindparam("core"),
+        )
+        .on_conflict_do_nothing()
+        .returning(table.c.id, func.pg_advisory_xact_lock(4061, func.hashtext(table.c.card_uid)))
+        .cte("claim")
+    )
+
+    def dependent(model, **values):
+        t = cast(Table, model.__table__)
+        return core_insert(t).from_select(
+            ["transaction_id", *values],
+            select(claim.c.id, *(bindparam(key, type_=t.c[name].type) for name, key in values.items())),
+            include_defaults=False,
+        )
+
+    fields = {"queue_lambda": "queue_price", "effective_review_ops_cost": "review_cost"}
+    prediction = dependent(
+        FraudPrediction,
+        model_version="registry_version",
+        calibrated_prob="prob",
+        decision="action",
+        latency_ms="elapsed",
+        feature_vector="vector",
+        top_reasons="reasons",
         **fields,
-        model_version=bindparam("registry_version"),
-        calibrated_prob=bindparam("prob"),
-        decision=bindparam("action"),
-        latency_ms=bindparam("elapsed"),
-        feature_vector=bindparam("vector"),
-        top_reasons=bindparam("reasons"),
     )
     writes = [prediction.cte("prediction")]
     if review:
         writes.append(
             core_insert(cast(Table, ReviewCase.__table__))
-            .values(id=func.gen_random_uuid(), transaction_id=fields["transaction_id"])
+            .from_select(["id", "transaction_id"], select(func.gen_random_uuid(), claim.c.id))
             .cte("review")
         )
     return (
-        core_insert(cast(Table, ScoringOutbox.__table__))
-        .values(**fields, request_hash=bindparam("fingerprint"), payload=bindparam("document"))
+        dependent(ScoringOutbox, request_hash="fingerprint", payload="document", **fields)
         .add_cte(*writes)
+        .returning(ScoringOutbox.transaction_id)
     )
 
 
 SCORING_WRITES = {review: scoring_write(review) for review in (True, False)}
 
 
-async def predict(session, state, tx, fingerprint, started):
-    history, rules, revision, degraded = await projected_history(session, state.store, tx)
-    models = await scoring_models(session, state.registry, revision)
-    current, role, shadow = models.champion, models.role, models.challenger
+async def predict(config, state, tx, history, degraded, started):
+    current, role, shadow = config.models.champion, config.models.role, config.models.challenger
+    rules = config.rules
     queue_lambda = history.pop("_queue_lambda", 0.0)
     row = state.registry.vector(tx.features, history)
     amount = float(tx.amount)
@@ -251,8 +283,15 @@ async def predict(session, state, tx, fingerprint, started):
     prob = await asyncio.to_thread(state.registry.predict, role, row)
     guard = guard_reason(amount, history, degraded)
     audit = policy_audit(prob, amount, rule, queue_lambda, guard, state.registry)
-    if role == "champion" and state.registry.ensemble is not None:
-        weights = weights_of(state.registry.ensemble)
+    ensemble = (
+        state.registry.members[role].ensemble
+        if hasattr(state.registry, "members")
+        else state.registry.ensemble
+        if role == "champion"
+        else None
+    )
+    if ensemble is not None:
+        weights = weights_of(ensemble)
         audit.update(
             blend_weight=weights[0],
             blend_weights=weights,
@@ -269,96 +308,110 @@ async def predict(session, state, tx, fingerprint, started):
         "model_version": current.model_version,
         "schema_hash": SCHEMA_HASH,
     }
-    await session.execute(
-        SCORING_WRITES[action in ("REVIEW", "BLOCK")],
-        {
-            "tx_id": tx.id,
-            "registry_version": current.model_version,
-            "prob": prob,
-            "action": action,
-            "elapsed": result["latency_ms"],
-            "vector": row[0].tolist(),
-            "reasons": reasons,
-            "fingerprint": fingerprint,
-            "document": {**result, "_policy": audit},
-            "queue_price": audit["queue_lambda"],
-            "review_cost": audit["effective_review_ops_cost"],
-        },
-    )
-    return result, shadow, row, rule, degraded, queue_lambda, guard, audit
+    return result, shadow, row, rule, queue_lambda, guard, audit, reasons
 
 
 async def score(state, body, key):
     started = perf_counter()
-    payload = body.model_dump(mode="json")
-    fingerprint = hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    ).hexdigest()
-    async with state.db.transaction() as session:
-        # Both identity constraints are arbiters. A losing insert waits for the winner to commit.
-        # Only same-card decisions require serialization until commit. Lua
-        # publishes committed edges atomically, but cannot protect an earlier
-        # in-flight read from another transaction on the same card.
-        card_lock = func.pg_advisory_xact_lock(4061, func.hashtext(body.card_uid))
-        tx = await session.scalar(
-            insert(Transaction)
-            .values(**body.model_dump(), idempotency_key=key)
-            .on_conflict_do_nothing()
-            .returning(Transaction, card_lock)
-        )
-        if tx is None:
-            # The unique indexes arbitrate the claim without aborting TX1.
-            # Scope replay and any missed projection repair to the losing request.
-            async with session.begin_nested():
-                event = await session.scalar(
-                    select(ScoringOutbox)
-                    .join(Transaction)
-                    .where(Transaction.idempotency_key == key, Transaction.external_tx_id == body.external_tx_id)
-                )
-                if event is None or event.request_hash != fingerprint:
-                    raise HTTPException(409)
-                degraded = bool(event.payload.get("_policy", {}).get("degraded_mode"))
-                if not event.projected:
-                    repaired = await project(session, state.store, Transaction.id == event.transaction_id)
-                    degraded = degraded or not repaired
-                return (
-                    {k: v for k, v in event.payload.items() if k not in ("_policy", "_shadow")},
-                    degraded,
-                    event.payload.get("_policy", {}),
-                )
-        result, shadow, row, rule, degraded, queue_lambda, guard, audit = await predict(
-            session, state, tx, fingerprint, started
-        )
-
-    # Project only committed events. Finish the marker before the shadow worker
-    # updates the same outbox row. On failure the replay path repairs projection.
+    tx = Transaction(**body.model_dump(), id=uuid4(), idempotency_key=key)
+    owner = tx.id.hex
+    history = None
+    leased = False
     try:
-        if not degraded:
-            degraded = await state.store.velocity(**history_args(tx), decision=result["decision"]) is None
-            async with state.db.transaction() as post:
-                if degraded:
-                    # TX1 already committed a decision with valid history. Preserve it on retry.
-                    await post.execute(
-                        text("""UPDATE scoring_outbox SET payload =
-                           jsonb_set(payload, '{_policy,degraded_mode}', 'true'::jsonb)
-                           WHERE transaction_id=:tx_id"""),
-                        {"tx_id": tx.id},
+        # Lease acquisition and snapshot share one Lua command. A failed worker
+        # cannot pin a card after expiry, or release its successor's lease.
+        while True:
+            history = await state.store.velocity(**history_args(tx), read_only=True, check_projection=True, owner=owner)
+            if history is None or not history.get("_busy"):
+                break
+            if perf_counter() - started > 10:
+                raise HTTPException(503)
+            await asyncio.sleep(0.01)
+        leased = history is not None
+        config = await state.config.resolve(history.get("_config_token") if leased else None)
+        history, degraded = await projected_history(state.db, state.store, tx, history, owner)
+        result, shadow, row, rule, queue_lambda, guard, audit, reasons = await predict(
+            config, state, tx, history, degraded, started
+        )
+        payload = body.model_dump(mode="json")
+        fingerprint = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        ).hexdigest()
+        if leased and perf_counter() - started >= 25:
+            raise HTTPException(503)
+        action = result["decision"]
+        async with state.db.transaction() as session:
+            claimed = await session.scalar(
+                SCORING_WRITES[action in ("REVIEW", "BLOCK")],
+                {
+                    "tx_id": tx.id,
+                    "idem": key,
+                    "external": tx.external_tx_id,
+                    "usd": tx.amount,
+                    "card": tx.card_uid,
+                    "device": tx.device_id,
+                    "stamp": tx.tx_timestamp,
+                    "core": tx.features,
+                    "registry_version": result["model_version"],
+                    "prob": result["calibrated_prob"],
+                    "action": action,
+                    "elapsed": result["latency_ms"],
+                    "vector": row[0].tolist(),
+                    "reasons": reasons,
+                    "fingerprint": fingerprint,
+                    "document": {**result, "_policy": audit},
+                    "queue_price": audit["queue_lambda"],
+                    "review_cost": audit["effective_review_ops_cost"],
+                },
+            )
+            if claimed is None:
+                async with session.begin_nested():
+                    event = await session.scalar(
+                        select(ScoringOutbox)
+                        .join(Transaction)
+                        .where(Transaction.idempotency_key == key, Transaction.external_tx_id == body.external_tx_id)
                     )
-                else:
-                    await post.execute(MARK_PROJECTED, {"tx_id": tx.id})
+                    if event is None or event.request_hash != fingerprint:
+                        raise HTTPException(409)
+        if claimed is None:
+            prior = event.payload.get("_policy", {})
+            repaired = event.projected or await project(state.db, state.store, Transaction.id == event.transaction_id)
+            return (
+                {k: v for k, v in event.payload.items() if k not in ("_policy", "_shadow")},
+                bool(prior.get("degraded_mode")) or not repaired,
+                prior,
+            )
+
+        try:
+            if not degraded:
+                degraded = await state.store.velocity(**history_args(tx), decision=action, owner=owner) is None
+                leased = degraded
+                async with state.db.transaction() as post:
+                    if degraded:
+                        await post.execute(
+                            text("""UPDATE scoring_outbox SET payload =
+                               jsonb_set(payload, '{_policy,degraded_mode}', 'true'::jsonb)
+                               WHERE transaction_id=:tx_id"""),
+                            {"tx_id": tx.id},
+                        )
+                    else:
+                        await post.execute(MARK_PROJECTED, {"tx_id": tx.id})
+        finally:
+            if shadow is not None:
+                try:
+                    state.shadow.submit(
+                        tx.id,
+                        shadow.model_version,
+                        artifact(shadow, state.registry),
+                        row,
+                        float(tx.amount),
+                        rule,
+                        queue_lambda,
+                        guard,
+                    )
+                except Exception:  # noqa: BLE001 - cannot invalidate a committed score
+                    state.shadow.failed()
+        return result, degraded, audit
     finally:
-        if shadow is not None:
-            try:
-                state.shadow.submit(
-                    tx.id,
-                    shadow.model_version,
-                    artifact(shadow, state.registry),
-                    row,
-                    float(tx.amount),
-                    rule,
-                    queue_lambda,
-                    guard,
-                )
-            except Exception:  # noqa: BLE001 - queue failure cannot invalidate a committed score
-                state.shadow.failed()
-    return result, degraded, audit
+        if leased:
+            await state.store.release(tx.card_uid, owner)

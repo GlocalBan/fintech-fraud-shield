@@ -1,13 +1,12 @@
 """Read-only, bounded HOLD monitoring of consumed scores and local scoring-time features."""
 
 import asyncio
+import itertools
 import json
-import os
 from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 from scipy.stats import ks_2samp  # type: ignore[import-untyped]
 from sqlalchemy import select
 
@@ -29,10 +28,7 @@ def chronological_windows(times):
 
 
 def amount_metrics(reference, current):
-    os.environ.setdefault("DO_NOT_TRACK", "1")
-    from evidently import DataDefinition, Dataset, Report  # type: ignore[import-untyped]
-    from evidently.metrics import ValueDrift  # type: ignore[import-untyped]
-
+    """PSI and two-sided KS p-value on the same float64 log-amount samples."""
     def normalized(values):
         values = np.asarray(values, dtype=np.float64)
         valid = values[np.isfinite(values)]
@@ -52,15 +48,7 @@ def amount_metrics(reference, current):
     p, q = proportions(ref), proportions(cur)
     psi = float(np.sum((q - p) * np.log(q / p)))
 
-    def dataset(values):
-        return Dataset.from_pandas(
-            pd.DataFrame({"log_amount": values}), data_definition=DataDefinition(numerical_columns=["log_amount"])
-        )
-
-    snapshot = Report([ValueDrift(column="log_amount", method="ks")]).run(
-        reference_data=dataset(ref), current_data=dataset(cur)
-    )
-    return psi, float(snapshot.dict()["metrics"][0]["value"])
+    return psi, float(ks_2samp(ref, cur).pvalue)
 
 
 def compare(meta, reference, current, ref_scores, scores):
@@ -125,8 +113,8 @@ def render(result, source):
         "",
         f"policy_version = `{result['policy_version']}` · promotion_status = `{result['promotion_status']}`",
         "",
-        f"{source} - {result['current_rows']} consumed events vs {result['reference_rows']} IEEE-CIS holdout rows.",
-        f"Champion baseline - schema_hash `{SCHEMA_HASH}` - Evidently {version('evidently')}.",
+        f"{source} - {result['current_rows']} consumed events vs {result['reference_rows']} IEEE-CIS Validation rows.",
+        f"Champion baseline - schema_hash `{SCHEMA_HASH}` - SciPy {version('scipy')}.",
         "",
         "## Schema, missingness and entity velocity",
         "",
@@ -154,7 +142,7 @@ def render(result, source):
             (
                 f"PSI on log1p(amount) = **{result['amount_psi']:.4f}** using reference deciles "
                 "(ties merged, probability floor 1e-6). "
-                f"Evidently ValueDrift KS p-value = {result['amount_ks_p']:.5g}."
+                f"Two-sided KS p-value = {result['amount_ks_p']:.5g}."
             ),
             "",
             "## Score drift - informational only",
@@ -166,41 +154,184 @@ def render(result, source):
             ),
         ]
     )
+    if "calibration" in result:
+        leg = result["calibration"]
+        lines.extend(
+            [
+                "",
+                "## Realized calibration",
+                "",
+                f"Observed authorized rows {leg['n']}, ECE {leg['ece']:.6f}, bias >= USD 500 {leg['bias']}, alert {leg['alert']}."
+                if leg
+                else "No observed authorized settlements available.",
+            ]
+        )
     return "\n".join(lines) + "\n"
 
 
-async def run(db, path: Path, source="Latest consumed window"):
-    from backend.app.ml.serving import Registry
+def calibration_leg(y, p, amount):
+    """Realized calibration on a fully observed cohort. Empty high slices are inconclusive."""
+    from ml.src.calibrate_and_policy import reliability
+    from shared.decision_policy import evaluate_batch
 
-    bundle = ROOT / "ml/artifacts/v20"
-    registry = Registry(bundle / "runtime")
-    meta = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))
-    if meta != registry.meta:
-        raise ValueError("Repack serving metadata before monitoring")
+    y, p, a = (np.asarray(x, dtype=float) for x in (y, p, amount))
+    if (
+        y.ndim != 1
+        or not y.size
+        or y.shape != p.shape
+        or y.shape != a.shape
+        or not np.isin(y, [0, 1]).all()
+        or not np.all((p >= 0) & (p <= 1))
+        or not np.isfinite(a).all()
+        or (a < 0).any()
+    ):
+        raise ValueError("Invalid labeled window")
+    high = a >= 500
+    frauds = int(y[high].sum())
+    bias = float(p[high].sum() / frauds) if frauds else None
+    actions = evaluate_batch(p, a)[0]
+    outcomes = evaluate_batch(y, a)[1]
+    loss = np.choose(np.select([actions == "BLOCK", actions == "REVIEW"], [2, 1], default=0), outcomes.T)
+    return {
+        "n": len(y),
+        "high_n": int(high.sum()),
+        "high_fraud": frauds,
+        "ece": reliability(y, p)[1],
+        "bias": bias,
+        "alert": None if bias is None else not 0.85 <= bias <= 1.15,
+        "loss": float(loss.sum()),
+    }
+
+
+def response_study(times, labels, scores, amounts, matured_at):
+    """Offline only. No value or label from a target window selects or fits its intervention."""
+    from dataclasses import asdict
+
+    from ml.src.evaluate_v2_2 import smooth
+
+    t, y, p, a, ready = (np.asarray(v) for v in (times, labels, scores, amounts, matured_at))
+    windows = chronological_windows(t)
+    if any(v.shape != t.shape for v in (y, p, a, ready)) or (ready < t).any() or not np.isfinite(ready).all():
+        raise ValueError("Invalid settlement clock")
+    rows = []
+    for i, (source, target) in enumerate(itertools.pairwise(windows), 1):
+        fit = source[ready[source] < t[target[0]]]
+        if not fit.size or not calibration_leg(y[fit], p[fit], a[fit])["alert"]:
+            continue
+        curve = smooth(p[fit], y[fit], a[fit], split="matured")
+        corrected = curve.predict(p[target], a[target])
+        rows.append(
+            {
+                "source": i,
+                "target": i + 1,
+                "fit_n": len(fit),
+                "fit_end": int(t[fit[-1]]),
+                "available_by": int(ready[fit].max()),
+                "test_start": int(t[target[0]]),
+                "curve": asdict(curve),
+                "static": calibration_leg(y[target], p[target], a[target]),
+                "response": calibration_leg(y[target], corrected, a[target]),
+            }
+        )
+    return rows
+
+
+def active_reference():
+    from backend.app.core.config import Settings
+    from backend.app.ml.serving import load_registry
+    from ml.src.evaluate_v2_0 import windows
+    from ml.src.evaluate_v2_2 import D
+
+    pair = load_registry(Settings().model_artifacts_dir)
+    model = pair.members["champion"]
+    x, _, _, t, _, _, _, late = windows(D)
+    ref = x[late]
+    meta = pair.members["challenger"].meta if len(model.order) == 12 else model.meta
+    return pair, meta, ref, model.primary_scores(model.adapter.project(ref)), int(t[late[-1]])
+
+
+def replay_v22():
+    from ml.src.evaluate_v2_2 import GAP, LOCK, RECEIPT, REPLAY, RESULT, WORK, digest, prior
+
+    evidence = json.loads(RESULT.read_text(encoding="utf-8"))
+    if (
+        digest(LOCK) != evidence["lock_sha256"]
+        or digest(REPLAY) != evidence["replay_sha256"]
+        or RECEIPT.read_text(encoding="utf-8") != digest(LOCK)
+    ):
+        raise ValueError("Invalid sealed predictions")
+    pair, meta, ref, ref_scores, end = active_reference()
+    active = "v22" if evidence["promotion_status"] == "PROMOTED" else "v12"
+    if not pair.meta["champion_family"].startswith("v" + active[1] + "." + active[2] + ".0-"):
+        raise ValueError("Serving role mismatch")
+    current = load_reference(prior.BUNDLE)
+    with np.load(REPLAY, allow_pickle=False) as data:
+        t, y, p, a = (data[k] for k in ("time", "label", active, "amount"))
+    if end + GAP >= t[0] or len(t) != 88581 or not np.array_equal(a.astype(np.float32), current[:, 0]):
+        raise ValueError("Misaligned reference")
+    identity = amount_metrics(current[:, 0].astype(np.float32), current[:, 0])
+    if identity != (0.0, 1.0):
+        raise ValueError("Float32/float64 amount identity failed")
+    print(f"Amount identity n={len(current)} PSI={identity[0]} KS p={identity[1]}", flush=True)
+    rows = []
+    for i, w in enumerate(chronological_windows(t), 1):
+        signals = compare(meta, ref, current[w], ref_scores, p[w])
+        leg = calibration_leg(y[w], p[w], a[w])
+        print("W", i, leg, flush=True)
+        rows.append({"window": i, "calibration": leg, "distribution": signals})
+    # IEEE-CIS exposes final labels but no observation times. Simulate availability
+    # at each source window close and show the operational 30-day counterfactual separately.
+    closes = np.empty_like(t)
+    for w in chronological_windows(t):
+        closes[w] = t[w[-1]]
+    fast = response_study(t, y, p, a, closes)
+    delayed = response_study(t, y, p, a, t + 30 * 86400)
+    prior.base.save_json(
+        WORK / "drift.json",
+        {"active": active, "reference_n": len(ref), "windows": rows, "window_close": fast, "psmt_30d": delayed},
+    )
+    print("Independent window-close simulation", fast, "PSMT 30d", delayed, flush=True)
+
+
+async def run(db, path: Path, source="Latest consumed window"):
+    from datetime import UTC, datetime
+
+    pair, meta, reference, reference_scores, _ = active_reference()
+    now = datetime.now(UTC)
     sink = ConsumedScoringEvent
     # No feature data on Kafka. A left join makes missing pre-0004 snapshots visible.
     async with db.session() as session:
         rows = (
             await session.execute(
-                select(sink.payload, FraudPrediction.feature_vector)
+                select(
+                    sink.payload,
+                    FraudPrediction.feature_vector,
+                    sink.observed_label,
+                    sink.label_observed_at,
+                    FraudPrediction.decision,
+                )
                 .outerjoin(FraudPrediction, FraudPrediction.transaction_id == sink.transaction_id)
                 .order_by(sink.consumed_at.desc(), sink.event_id.desc())
                 .limit(10000)
             )
         ).all()
-    if not rows or any(vector is None or event["schema_hash"] != SCHEMA_HASH for event, vector in rows):
+    if not rows or any(vector is None or event["schema_hash"] != SCHEMA_HASH for event, vector, *_ in rows):
         raise ValueError("Expected consumed events with matching scoring-time snapshots")
-    family = meta.get("release_v20", {}).get("primary", meta["champion_family"])
-    arm = family + "-" + registry.uris["champion"].split("#")[1][:16]
-    if any(event["model_version"] != arm for event, _ in rows):
+    arm = pair.meta["champion_family"] + "-" + pair.uris["champion"].split("#")[1][:16]
+    if any(event["model_version"] != arm for event, *_ in rows):
         raise ValueError("Window requires a matching single-model baseline")
-    reference = load_reference(bundle)
     result = compare(
         meta,
         reference,
-        np.asarray([v for _, v in rows], dtype=float),
-        registry.primary_scores(reference.astype(np.float32)),
-        np.array([e["calibrated_prob"] for e, _ in rows]),
+        np.asarray([r[1] for r in rows], dtype=float),
+        reference_scores,
+        np.array([r[0]["calibrated_prob"] for r in rows]),
+    )
+    settled = [r for r in rows if r[4] != "BLOCK" and r[2] is not None and r[3] is not None and r[3] <= now]
+    result["calibration"] = (
+        calibration_leg([r[2] for r in settled], [r[0]["calibrated_prob"] for r in settled], [r[1][0] for r in settled])
+        if settled
+        else None
     )
     path.write_text(render(result, source), encoding="utf-8", newline="\n")
     return result
@@ -224,6 +355,7 @@ def replay():
     if len(ts) != len(current) or len(prob) != len(ts):
         raise ValueError("Unaligned replay")
     from ml.src.graph_data import development
+
     x, _, _, time, _, val, _ = development("ieee-cis")
     ref_idx = val[time[val] >= time[val[len(val) // 2]]]
     if time[ref_idx].max() + base.CONFIG["embargo_sec"]["ieee-cis"] > ts.min():
@@ -263,7 +395,7 @@ def replay():
     lines.extend(
         [
             "",
-            "Missingness includes imputation sentinels. Maxima are absolute. Zero velocity includes legitimate cold starts. Amount PSI uses fixed log1p reference deciles with ties merged and a 1e-6 probability floor. KS is the two-sample statistic except for the Evidently amount p-value. Score KS is informational and cannot establish fraud accuracy.",
+            "Missingness includes imputation sentinels. Maxima are absolute. Zero velocity includes legitimate cold starts. Amount PSI uses fixed log1p reference deciles with ties merged and a 1e-6 probability floor. KS is the two-sample statistic except for the two-sided amount p-value. Score KS is informational and cannot establish fraud accuracy.",
             "",
             "## Per-feature trajectory",
             "",
@@ -281,7 +413,7 @@ def replay():
             else:
                 values.append(f"{100 * r['missing_delta'][key]:+.3f}")
         lines.append(f"| {key} | " + " | ".join(values) + " |")
-    (ROOT / "docs/04-ml-reports/drift-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    (base.DATA / "drift_v20.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     print("\n".join(lines[:15]))
 
 
@@ -298,7 +430,11 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--replay", action="store_true")
-    if parser.parse_args().replay:
+    parser.add_argument("--v22", action="store_true")
+    args = parser.parse_args()
+    if args.v22:
+        replay_v22()
+    elif args.replay:
         replay()
     else:
         asyncio.run(main())

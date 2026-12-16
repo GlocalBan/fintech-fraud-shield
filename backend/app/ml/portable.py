@@ -247,3 +247,40 @@ class SliceMap:
             return point
         local = np.where(amounts >= 500, self.high.predict(scores), self.low.predict(scores))
         return point + self.strength * (local - point)
+
+
+@dataclass(frozen=True)
+class SmoothMap:
+    """Platt on the mixture logit with one optional log-amount term."""
+
+    beta: tuple[float, float, float]
+    log_amt_center: float
+
+    def __post_init__(self):
+        if (
+            not 0 <= self.log_amt_center <= math.log1p(5000.0)
+            or len(self.beta) != 3
+            or not all(map(math.isfinite, self.beta))
+            or self.beta[1] <= 0
+        ):
+            raise ValueError("Invalid Platt coefficients")
+
+    def scalar(self, score, amount):
+        if not math.isfinite(score) or not math.isfinite(amount) or amount < 0:
+            raise ValueError("Invalid Platt input")
+        a, b, c = self.beta
+        z = a + b * score + c * (math.log1p(min(amount, 5000.0)) - self.log_amt_center)
+        q = math.exp(-abs(z))
+        return 1 / (1 + q) if z >= 0 else q / (1 + q)
+
+    def predict(self, raw, amounts, sliced=False):
+        if len(raw) == 1:
+            p = min(max(float(raw[0]), 1e-6), 1 - 1e-6)
+            return np.array([self.scalar(math.log(p) - math.log1p(-p), float(amounts[0]))])
+        a, b, c = self.beta
+        z = (
+            a
+            + b * log_odds(raw)
+            + c * (np.log1p(np.minimum(np.asarray(amounts, dtype=float), 5000.0)) - self.log_amt_center)
+        )
+        return np.exp(-np.logaddexp(0.0, -z))

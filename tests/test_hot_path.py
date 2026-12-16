@@ -99,7 +99,7 @@ async def test_no_coarse_locks_or_speculative_aggregates(live):
     statement = " ".join(queries)
     check_lock_count(queries)
     assert "count(distinct" not in statement and "sum(transactions.amount)" not in statement
-    assert len([q for q in queries if "shadow_predictions" not in q]) <= 4
+    assert len([q for q in queries if "shadow_predictions" not in q]) == 3
 
 
 @pytest.mark.asyncio
@@ -115,6 +115,6 @@ async def test_lua_cap_signal(live):
         "check_projection": True,
     }
     assert (await state.store.velocity(**kwargs))["cap_hit"] == 0
-    key = "{velocity}:device:probe-device"
+    key = "{fraud:config:token}:device:probe-device"
     await state.store.io.run(state.redis.zadd(key, {f"x{i}|card-{i}": 1000000000 for i in range(500)}))
     assert (await state.store.velocity(**kwargs))["cap_hit"] == 1

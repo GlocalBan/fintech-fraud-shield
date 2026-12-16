@@ -8,7 +8,7 @@ import joblib  # type: ignore[import-untyped]
 import numpy as np
 import onnxruntime as ort  # type: ignore[import-untyped]
 
-from backend.app.ml.portable import IntervalMap, NeuralPath, SliceMap, calibrated, load_map
+from backend.app.ml.portable import IntervalMap, NeuralPath, SliceMap, SmoothMap, calibrated, load_map
 from shared.feature_spec import SCHEMA_HASH, load_feature_spec
 
 ROLES = ("champion", "challenger")
@@ -78,12 +78,35 @@ class SchemaMismatch(ValueError):
     pass
 
 
+LEGACY_HASH = "fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07"
+LEGACY_METADATA = "6de2b7ad54c96506d5ef492f1502c084a67a1d296d6b6cdbdbf3f7edde451c7b"
+
+
+class FeatureProjectionAdapter:
+    """The source is always a validated v2 snapshot. Only these two target schemas exist."""
+
+    def __init__(self, schema_hash, names):
+        source = load_feature_spec().contract["x-model-feature-order"]
+        target = {SCHEMA_HASH: source, LEGACY_HASH: source[:12]}.get(schema_hash)
+        if target is None or names != target:
+            raise SchemaMismatch("Unrecognized feature order or hash")
+        self.indices = [source.index(name) for name in names]
+
+    def project(self, rows):
+        if rows.ndim != 2 or rows.shape[1] != 16 or not np.isfinite(rows).all():
+            raise SchemaMismatch("Incomplete snapshot")
+        return rows if len(self.indices) == 16 else np.ascontiguousarray(rows[:, self.indices])
+
+
 class Registry:
     def __init__(self, directory: Path):
         self.meta = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
-        self.order = load_feature_spec().contract["x-model-feature-order"]
-        if self.meta["schema_hash"] != SCHEMA_HASH or self.meta["feature_order"] != self.order:
-            raise SchemaMismatch
+        schema = self.meta.get("schema_hash")
+        self.order = self.meta.get("feature_order")
+        self.adapter = FeatureProjectionAdapter(schema, self.order)
+        legacy = schema == LEGACY_HASH
+        if legacy and sha256((directory / "metadata.json").read_bytes()).hexdigest() != LEGACY_METADATA:
+            raise SchemaMismatch("Unverified legacy bundle")
         if (
             self.meta["calibration_stage"] != "post_onnx"
             or not 0 < self.meta["threshold_review"] < self.meta["threshold_block"] < 1
@@ -104,7 +127,7 @@ class Registry:
             (out,) = session.get_outputs()
             props = session.get_modelmeta().custom_metadata_map
             if (
-                props.get("schema_hash") != SCHEMA_HASH
+                props.get("schema_hash") != schema
                 or props.get("family") != self.meta[role + "_family"]
                 or inp.name != self.meta["onnx_input_name"]
                 or inp.type != "tensor(float)"
@@ -118,7 +141,7 @@ class Registry:
             self.uris[role] = f"{role}.onnx#{sha256(data).hexdigest()}"
         self.baseline_uri = self.uris["champion"]
         self.calibrators = joblib.load(directory / "calibrator.joblib")
-        self.ensemble = self.meta.get("blend_v20")
+        self.ensemble = self.meta.get("blend_v12" if legacy else "blend_v20")
         self.maps: dict = {}
         self.intervals = None
         self.curve = None
@@ -148,7 +171,11 @@ class Registry:
             if "ivap" in config:
                 self.intervals = IntervalMap.load(config["ivap"])
                 self.use_va = config["method"] in ("Venn-Abers", "unweighted_venn_abers")
-                if "release_v21" in self.meta:
+                if "release_v22" in self.meta:
+                    if config["method"] not in ("1D", "Smooth"):
+                        raise ValueError("Unsupported logit calibration")
+                    self.curve = SmoothMap(**config["smooth"])
+                elif "release_v21" in self.meta:
                     if config["method"] not in ("unweighted_1d", "unweighted_2slice", "unweighted_venn_abers"):
                         raise ValueError("Unsupported calibration method")
                     self.curve = SliceMap.load(config["curve"])
@@ -182,6 +209,8 @@ class Registry:
             fields[key] = mapping.get(fields.get(key), defaults[key])
         if fields.get("addr1") is None:
             fields["addr1"] = defaults["addr1"]
+        if not fields.keys() >= set(self.order):
+            raise SchemaMismatch("Missing feature")
         row = np.array([[fields[k] for k in self.order]], dtype=np.float32)
         if not np.isfinite(row).all():
             raise ValueError("Invalid model vector")
@@ -259,3 +288,72 @@ class Registry:
             {"feature": self.order[i], "direction": "UP" if values[i] > 0 else "DOWN", "contribution": float(values[i])}
             for i in np.argsort(-abs(values))[:3]
         ]
+
+
+class ReleaseRegistry:
+    """Two independent ensembles. A promotion changes roles, never the source snapshot."""
+
+    def __init__(self, legacy, candidate, incumbent_intervals, promoted):
+        if (legacy.meta["schema_hash"], candidate.meta["schema_hash"]) != (LEGACY_HASH, SCHEMA_HASH):
+            raise SchemaMismatch
+        if legacy.meta["category_maps"] != candidate.meta["category_maps"]:
+            raise SchemaMismatch("Incompatible category encodings")
+        primary, shadow = (candidate, legacy) if promoted else (legacy, candidate)
+        self.members = {"champion": primary, "challenger": shadow}
+        self.uris = {k: v.uris["champion"] for k, v in self.members.items()}
+        self.explainers = {k: v.explainers["champion"] for k, v in self.members.items()}
+        self.baseline_uri = legacy.uris["champion"]
+        self.order = candidate.order
+        self.vector = candidate.vector
+        self.ensemble = primary.ensemble
+        self.active_snapshot = None
+        self.use_va = False
+        self.incumbent_intervals = incumbent_intervals
+        self.meta = {
+            "schema_hash": SCHEMA_HASH,
+            "thresholds": {k: v.meta["thresholds"]["champion"] for k, v in self.members.items()},
+            **{
+                k + "_family": "v1.2.0-DualONNX" if v is legacy else "v2.2.0-" + v.meta["release_v22"]["primary"]
+                for k, v in self.members.items()
+            },
+        }
+
+    def predict(self, role, row):
+        model = self.members[role]
+        rows = model.adapter.project(row)
+        if model.meta["schema_hash"] == SCHEMA_HASH:
+            return model.predict("champion", rows)
+        # A diagnostic IVAP on the frozen point never changes the legacy action.
+        point = Estimate(model.predict("champion", rows))
+        point.lower, point.upper = self.incumbent_intervals.interval(point)
+        return point
+
+    def reasons(self, role, row, decision):
+        model = self.members[role]
+        return model.reasons("champion", model.adapter.project(row), decision)
+
+
+def load_registry(directory: Path):
+    """Pin both runtime bundles, including calibration and explanation artifacts, before loading."""
+    if directory.name != "runtime" or directory.parent.name != "v22":
+        # Explicit historical and test bundles still require the live snapshot width.
+        standalone = Registry(directory)
+        if standalone.meta["schema_hash"] != SCHEMA_HASH or "release_v22" in standalone.meta:
+            raise SchemaMismatch("A projected release requires the paired registry")
+        return standalone
+
+    manifest = json.loads(Path(__file__).with_name("release.json").read_text(encoding="utf-8"))
+    legacy = directory.parents[1] / "v12/runtime"
+    for version, bundle in (("v12", legacy), ("v22", directory)):
+        for file, expected in manifest["bundles"][version].items():
+            if sha256((bundle / file).read_bytes()).hexdigest() != expected:
+                raise SchemaMismatch("Unverified release artifact")
+    checks = manifest["checks"]
+    promote = len(checks) == 7 and all(v is True for v in checks.values()) and manifest["holdout_loss_usd"] < 242039.768
+    candidate = Registry(directory)
+    info = candidate.meta["release_v22"]
+    if info["lock_sha256"] != manifest["selection_sha256"] or manifest["promotion_status"] != (
+        "PROMOTED" if promote else "HOLD_MODEL_PROMOTION"
+    ):
+        raise SchemaMismatch("Inconsistent release verdict")
+    return ReleaseRegistry(Registry(legacy), candidate, IntervalMap.load(info["legacy_ivap"]), promote)

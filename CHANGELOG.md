@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### PR-14 · WAVE_12 · v2.2.0 · Projected Champion and rolling ensemble
+
+- Keep DualONNX-1D v1.2 active via a verified 16 → 12 projection and serve TriONNX v2.2 as asynchronous shadow on the same 16-column input. Check both private bundles against the [manifest](backend/app/ml/release.json). [ADR-007](docs/02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) covers the Redis namespace change and coordinated rollback.
+- Read the PostgreSQL-derived configuration token with the Redis feature snapshot. Limit local reuse to five seconds. Recover missing tokens with SETNX. Narrow the transaction to a claim and dependent writes. Warm scoring uses three SQL statements, two EVALSHA calls and one advisory lock.
+- Select TriONNX 40/40/20 with Smooth calibration across three embargoed folds. [Hold promotion](docs/04-ml-reports/model-card.md) despite 7/7 component checks. Loss rose by USD 7,948.196, with increases in all four windows.
+- Exclude blocked authorizations from training cohorts, support bounded IPS and report [realized calibration](docs/04-ml-reports/drift-report.md). Use SciPy directly for the two-sided amount KS test. The W3 fit raised W4 loss by USD 242.134 under immediate labels. A 30-day wait left no eligible adjacent-window fit.
+- Measure [Disk-WAL](docs/03-performance/latency-benchmark-report.md) at 267.336 / 257.496 requests/s for 25 / 50 clients. Verify 680 projected and shadow rows, 18/18 sequential SLA cells, Redis recovery and a 382,362,281-byte backend. The full regression suite passed all 170 tests.
+
 ### PR-13 · WAVE_11 · v2.1.0 · Scoring concurrency and calibration
 
 - Retain the v1.2.0 production Champion. The [locked candidate](docs/04-ml-reports/model-card.md) passed all seven component checks and raised realized loss by USD 3,535.126. Paired mSPRT reported KEEP_CHAMPION. The v2.0 evaluation bundle and its drift reference remain unchanged.

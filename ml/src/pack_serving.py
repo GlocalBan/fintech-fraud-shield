@@ -164,6 +164,31 @@ def pack_v21(expected):
     return _pack_trees(expected, selection, entries, BUNDLE, WORK, graph)
 
 
+def pack_v22(expected, selection):
+    from ml.src.calibrate_and_policy import Calibration
+    from ml.src.evaluate_v2_2 import BUNDLE, TREES, WORK, graph
+
+    # Single graph probabilities are raw. Only the joined ensemble is recalibrated.
+    entries = {
+        role: {"model": tree, "cal": Calibration("raw", None)} for role, tree in joblib.load(TREES)["models"].items()
+    }
+    return _pack_trees(expected, selection, entries, BUNDLE, WORK, graph)
+
+
+def neural_reference(session, row, background):
+    """Independent scalar walk over each of the two opposite feature permutations."""
+    total = np.zeros(row.shape[1])
+    for order in (range(len(total)), reversed(range(len(total)))):
+        v = np.asarray([background], dtype=np.float32)
+        prev = float(session.run(None, {"features": v})[0][0, 0])
+        for i in order:
+            v[0, i] = row[0, i]
+            current = float(session.run(None, {"features": v})[0][0, 0])
+            total[i] += (current - prev) / 2
+            prev = current
+    return total
+
+
 def _pack_trees(expected, selection, trees, bundle, work, graph_path):
     """Stage the selected candidate separately from the v1.2 production bundle."""
     from time import perf_counter_ns
@@ -223,6 +248,9 @@ def _pack_trees(expected, selection, trees, bundle, work, graph_path):
     if "curve" in selection:
         config["curve"] = selection["curve"]
         meta["release_v21"] = {**meta.pop("release_v20"), "gamma": chosen["gamma"]}
+    if "smooth" in selection:
+        config["smooth"] = selection["smooth"]
+        meta["release_v22"] = {**meta.pop("release_v20"), "legacy_ivap": selection["legacy_ivap"]}
     explainers = {}
     lean = {}
     for family, k in base.ROLES.items():
@@ -245,16 +273,25 @@ def _pack_trees(expected, selection, trees, bundle, work, graph_path):
     joblib.dump(explainers, runtime / "shap_explainer.joblib", compress=3)
     source, packed = Registry(bundle), Registry(runtime)
     np.testing.assert_allclose(source.primary_scores(rows), packed.primary_scores(rows), rtol=0, atol=1e-10)
-    if "curve" in selection:
+    if "curve" in selection or "smooth" in selection:
         for key, entry in trees.items():
             source.explainers[key] = shap.TreeExplainer(
                 entry["model"], data=x[train[:8]], feature_perturbation="interventional"
             )
     times = []
-    err = 0.0
+    err = tree_error = 0.0
     for row in rows[:100]:
         v = row[None, :]
-        target = source.contributions("champion", v)
+        if "smooth" in selection:
+            target = sum(weights[i] * source.explainers[k].shap_values(v).ravel() for i, k in enumerate(ROLES))
+            kernels = sum(weights[i] * packed.explainers[k].shap_values(v).ravel() for i, k in enumerate(ROLES))
+            tree_error = max(tree_error, float(np.abs(kernels - target).max()))
+            if weights[2]:
+                target += weights[2] * neural_reference(source.sessions["tabresnet"], v, selection["background"])
+            if target.shape != (16,) or tree_error >= 1e-5:
+                raise ValueError("Contracted TreeSHAP mismatch")
+        else:
+            target = source.contributions("champion", v)
         start = perf_counter_ns()
         values = packed.contributions("champion", v)
         times.append((perf_counter_ns() - start) / 1e6)
@@ -262,4 +299,7 @@ def _pack_trees(expected, selection, trees, bundle, work, graph_path):
     if err >= 1e-5:
         raise ValueError("Attribution parity failed")
     print("Validation attribution max_abs_diff", err, "p95", np.percentile(times, 95), flush=True)
-    return {"attribution_error": err, "attribution_p95_ms": float(np.percentile(times, 95))}
+    proof = {"attribution_error": err, "attribution_p95_ms": float(np.percentile(times, 95))}
+    if "smooth" in selection:
+        proof["tree_error"] = tree_error
+    return proof

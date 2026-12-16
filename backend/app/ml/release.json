@@ -1,0 +1,31 @@
+{
+  "selection_sha256": "ad650f95dea55cbebe7d291c27ccde8a72f5390eb1b760451ed418854133e7bd",
+  "promotion_status": "HOLD_MODEL_PROMOTION",
+  "checks": {
+    "pr_auc": true,
+    "vs_logistic": true,
+    "vs_approve": true,
+    "actions": true,
+    "onnx": true,
+    "policy": true,
+    "slices": true
+  },
+  "holdout_loss_usd": 249987.964,
+  "bundles": {
+    "v12": {
+      "calibrator.joblib": "26368544dda843e2e7b46729b9cb9bbe4be147f4e688627d9d0bcb46ca784eb5",
+      "challenger.onnx": "840b05767b0622e4217f61f34852bbc0394f1a603dd90fb21beaed959cb1daff",
+      "champion.onnx": "ebcb297f1b5fad1e6a01933a98b7f8b3a10d429320a460b351e90238e7ba0d11",
+      "metadata.json": "6de2b7ad54c96506d5ef492f1502c084a67a1d296d6b6cdbdbf3f7edde451c7b",
+      "shap_explainer.joblib": "5fddb32fc548dee7cc7f60f0ab34b79161997d11b8fb240d6c6ee0bbd16dc7a3"
+    },
+    "v22": {
+      "calibrator.joblib": "81d58ac4aef828167a82eb2b2f635619a1fc08e3688bb17d679ff2c67cb8d0f0",
+      "challenger.onnx": "e848542881b0cc3ff26e7dc72f6017e769365cf39cdae5a6c75ec4f465b010aa",
+      "champion.onnx": "a62c60b93232c6c6cc67e79b0b17208509c71519c1fe384db87456e6ba283cba",
+      "metadata.json": "189ad81382ae5e5d75d981508b554aefa26da848b4dda0c1b2aaf2141fb1b877",
+      "shap_explainer.joblib": "952cbc1b9c6ceadb7dbf9b29b94fd5eeae9fc62f77ba5142c3b0b2e750a04bf8",
+      "tabresnet.onnx": "91891e8371c800c232c2322e242e6182259b932d648edd67295214ca34b95b11"
+    }
+  }
+}

@@ -207,7 +207,7 @@ async def test_idempotency(live):
     assert len({r.content for r in replies}) == 1
     await state.shadow.queue.join()
     assert await counts(state) == (1, 1, 1, 1, 1)
-    assert await state.store.io.run(state.redis.zcard("{velocity}:card:card_same")) == 1
+    assert await state.store.io.run(state.redis.zcard("{fraud:config:token}:card:card_same")) == 1
     check(await post(client, "same", 121), "post", "/v1/scoring", 409)
     check(await post(client, "same", key="other"), "post", "/v1/scoring", 409)
     check(await post(client, "different", key="key-same"), "post", "/v1/scoring", 409)
@@ -255,7 +255,7 @@ async def test_mid_transaction_rollback(live, table):
     try:
         check(await post(client, "rollback"), "post", "/v1/scoring", 503)
         assert await counts(state) == (0, 0, 0, 0, 0)
-        assert await state.store.io.run(state.redis.dbsize()) == 0
+        assert await state.store.io.run(state.redis.keys("*")) == [b"fraud:config:token"]
         print("Rollback after", table, "0 orphans")
     finally:
         async with state.db.transaction() as session:
@@ -283,7 +283,7 @@ async def test_projection_repair(live, monkeypatch):
             ).one() == (False, True)
     assert (await counts(state))[:2] == (1, 1)
     check(await post(client, "pending"), "post", "/v1/scoring", 200)
-    assert await state.store.io.run(state.redis.zcard("{velocity}:card:card_pending")) == 1
+    assert await state.store.io.run(state.redis.zcard("{fraud:config:token}:card:card_pending")) == 1
     assert (await counts(state))[:2] == (1, 1)
 
 
@@ -351,6 +351,7 @@ async def test_active_cache_epoch(live):
 @pytest.mark.asyncio
 async def test_lua_preload_and_noscript(live, monkeypatch):
     client, state = live
+    check(await post(client, "prime-script"), "post", "/v1/scoring", 200)
     redis = state.redis
     assert await state.store.io.run(redis.script_exists(state.store._script.sha)) == [True]
     await state.store.io.run(redis.script_flush())
@@ -370,7 +371,7 @@ async def test_lua_preload_and_noscript(live, monkeypatch):
     commands.clear()
     check(await post(client, "lua-cold"), "post", "/v1/scoring", 200)
     assert commands == ["EVALSHA", "SCRIPT LOAD", "EVALSHA", "EVALSHA"]
-    assert await state.store.io.run(redis.zcard("{velocity}:card:card_lua-cold")) == 1
+    assert await state.store.io.run(redis.zcard("{fraud:config:token}:card:card_lua-cold")) == 1
 
 
 @pytest.mark.asyncio
@@ -414,9 +415,10 @@ async def test_scoring_round_trips_and_wal(live, monkeypatch):
         finally:
             event.remove(engine, "before_cursor_execute", record)
         assert not pings
-        assert len(statements) == 4
-        assert [s.split()[0] for s in statements] == ["INSERT", "SELECT", "WITH", "UPDATE"]
+        assert len(statements) == 3
+        assert [s.split()[0] for s in statements] == ["SELECT", "WITH", "UPDATE"]
         assert "SELECT 1" not in " ".join(statements)
+        assert "risk_rules" not in " ".join(statements) and "xmin" not in " ".join(statements)
         assert "model_versions.artifact_uri" not in " ".join(statements)
         assert "projected" in statements[-1] and "published" not in statements[-1]
         async with state.db.session() as session:
@@ -424,7 +426,7 @@ async def test_scoring_round_trips_and_wal(live, monkeypatch):
             assert (
                 await session.execute(text("SELECT count(*) FROM scoring_outbox WHERE projected"))
             ).scalar_one() == 2
-        print("TX1 synchronous_commit=on, hot SQL=4, pings=0, projected=2")
+        print("TX1 synchronous_commit=on, hot SQL=3, pings=0, projected=2")
     finally:
         async with state.db.transaction() as session:
             await session.execute(text("DROP TRIGGER require_durability ON scoring_outbox"))
@@ -554,7 +556,7 @@ async def test_missing_projection_and_claim(live):
     payload = {**body("later"), "card_uid": "card_previous", "tx_timestamp": "2026-12-01T11:00:01Z"}
     r = await client.post("/v1/scoring", json=payload, headers={"Idempotency-Key": "later"})
     assert check(r, "post", "/v1/scoring", 200)["decision"] == "REVIEW"
-    assert await state.store.io.run(state.redis.zcard("{velocity}:card:card_previous")) == 2
+    assert await state.store.io.run(state.redis.zcard("{fraud:config:token}:card:card_previous")) == 2
     item = check(await client.get("/v1/cases"), "get", "/v1/cases", 200)["items"][0]
     path = "/v1/cases/" + item["case_id"]
     replies = await race(lambda: client.patch(path, json={"event": "claim", "expected_version": 1}))

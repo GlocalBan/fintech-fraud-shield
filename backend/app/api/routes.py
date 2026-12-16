@@ -159,6 +159,7 @@ async def put_rule(rule_id: Opaque, body: Rule, request: Request):
         await session.execute(
             insert(RiskRule).values(**values).on_conflict_do_update(index_elements=["rule_id"], set_=values)
         )
+    await request.app.state.config.changed()
     return body
 
 
@@ -187,4 +188,6 @@ async def promote(version: Opaque, event: Literal["promote", "rollback"], reques
         result = await model_service.swap(session, state.registry, version, rollback=event == "rollback")
     # A failed commit must leave the previous snapshot intact.
     state.registry.active_snapshot = None
+    if hasattr(state, "config"):
+        await state.config.changed()
     return result

@@ -110,9 +110,9 @@ async def test_throttle_and_replay(live, monkeypatch):
             response = await scoring.post(client, f"pressure-{i}", 100)
             assert response.status_code == 200 and response.headers["X-Fraud-Degraded-Mode"] == "false"
             decisions.append(response.json()["decision"])
-            assert calls == ["EVALSHA", "EVALSHA"]
+            assert calls == (["EVALSHA", "EVALSHA"] if i else ["EVALSHA", "SETNX", "EVALSHA"])
             if i:
-                assert len(sql) == 4
+                assert len(sql) == 3
     finally:
         event.remove(engine, "before_cursor_execute", count)
     await state.shadow.queue.join()
@@ -140,7 +140,7 @@ async def test_throttle_and_replay(live, monkeypatch):
     assert msg["metadata"]["effective_review_ops_cost"] == 4 + msg["metadata"]["queue_lambda"]
     assert "_policy" not in msg
     await persist(state.db, msg)
-    print(f"review 100% -> {rate:.0%}, SQL=4 EVALSHA=2, replay={len(rows)}/{len(rows)}")
+    print(f"review 100% -> {rate:.0%}, SQL=3 EVALSHA=2, replay={len(rows)}/{len(rows)}")
 
 
 @pytest.mark.asyncio
@@ -152,7 +152,7 @@ async def test_queue_dedup_and_open(live, monkeypatch):
         assert (await scoring.post(client, f"fixed-{i}", 100)).status_code == 200
 
     async def snapshot():
-        return await state.store.io.run(state.redis.hgetall("{velocity}:review_queue"))
+        return await state.store.io.run(state.redis.hgetall("{fraud:config:token}:review_queue"))
 
     before = await snapshot()
     assert float(before[b"lambda"]) > 0

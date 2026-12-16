@@ -111,6 +111,11 @@ class CircuitBreaker:
         return result
 
 
+CONFIG_KEY = "fraud:config:token"
+PREFIX = "{" + CONFIG_KEY + "}:"
+RELEASE = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end"
+
+
 class RedisOnlineStore:
     """Share the Redis pool across tasks. Ingest committed history in event-time order.
 
@@ -147,6 +152,21 @@ class RedisOnlineStore:
         operation = self.breaker.call(self.lookup, **kwargs)
         return await self.io.run(operation) if self.io else await operation
 
+    async def publish(self, token, *, replace=False):
+        command = self._client.set if replace else self._client.setnx
+        try:
+            operation = command(CONFIG_KEY, token)
+            await (self.io.run(operation) if self.io else operation)
+        except (RedisError, OSError, TimeoutError):
+            logger.warning("config_publish_unavailable")
+
+    async def release(self, card, owner):
+        try:
+            operation = self._client.execute_command("EVAL", RELEASE, 1, PREFIX + "lease:" + card, owner)
+            await (self.io.run(operation) if self.io else operation)
+        except (RedisError, OSError, TimeoutError):
+            logger.warning("lease_release_unavailable")
+
     async def warm_pool(self, count):
         """Hold the sockets until the end so the first burst avoids simultaneous TCP handshakes."""
         pool = self._client.connection_pool
@@ -180,7 +200,8 @@ class RedisOnlineStore:
         read_only: bool = False,
         check_projection: bool = False,
         decision: str | None = None,
-    ) -> dict[str, float]:
+        owner: str | None = None,
+    ) -> dict:
         device = "" if device_id is None else device_id
         if not all(isinstance(key, str) and KEY.fullmatch(key) for key in (external_tx_id, card_uid)):
             raise ValueError("Invalid external_tx_id or card_uid")
@@ -190,10 +211,10 @@ class RedisOnlineStore:
             raise TypeError("read_only must be a boolean")
         timestamp = _units(tx_ts, MICROS, 9_007_199_254)
         cents = _units(amount, 100, 1_000_000)
-        keys = [f"{{velocity}}:card:{card_uid}", f"{{velocity}}:device:{device}", f"{{velocity}}:seen:{external_tx_id}"]
+        keys = [PREFIX + "card:" + card_uid, PREFIX + "device:" + device, PREFIX + "seen:" + external_tx_id]
         mail = email_key(P_emaildomain, addr1)
         token = sha256(mail.encode("utf-8")).hexdigest() if mail else ""
-        keys.append(f"{{velocity}}:email:{token}")
+        keys.extend([PREFIX + "email:" + token, PREFIX + "review_queue", CONFIG_KEY])
         args: list[str | int | float] = [
             external_tx_id,
             card_uid,
@@ -206,9 +227,14 @@ class RedisOnlineStore:
             EDGE_CAP,
         ]
         if self.queue is not None and (read_only or decision is not None):
-            keys.append("{velocity}:review_queue")
             args.extend([*self.queue, int(decision == "REVIEW")])
+        if owner:
+            keys.append(PREFIX + "lease:" + card_uid)
+            args.extend([""] * (16 - len(args)))
+            args.append(owner)
         result = await self._script(keys=keys, args=args)
+        if len(result) == 1:
+            return {"_busy": True}
         mask = int(result[17]) if read_only and check_projection else 0
         result[2] /= 100
         result[3] /= 100
@@ -220,6 +246,7 @@ class RedisOnlineStore:
                 if check_projection
                 else {}
             ),
+            **({"_config_token": result[18].decode("utf-8")} if read_only and check_projection else {}),
             **fields,
             "card_amt_sum_24h": fields["card_amount_sum_24h"],
             "card_amt_mean_7d": float(result[11]),

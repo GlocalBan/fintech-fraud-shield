@@ -1,4 +1,123 @@
-# WAVE_11 · PR-13 · Release v2.1.0
+# WAVE_12 · PR-14 · v2.2.0
+
+## Disk-WAL with the release pair
+
+The [release manifest](../../backend/app/ml/release.json) pins DualONNX v1.2.0 active and TriONNX v2.2.0 shadow. All 680 rows had this pair. The table compares service generations in requests/s. Earlier rows are historical measurements. v2.1 served the v2.0 evaluation bundle. The one-worker v1.2 run reached 40/40 DB connections at c=50 and failed its capacity gate.
+
+| Service | c=1 | c=10 | c=25 | c=50 |
+|---|---:|---:|---:|---:|
+| v1.2.0 | 52.448 | 80.476 | 93.985 | 84.377 |
+| v2.0.0 | 45.326 | 78.613 | 69.474 | 63.011 |
+| v2.1.0 | 55.833 | 122.849 | 264.136 | 226.466 |
+| **v2.2.0** | **57.790** | **219.302** | **267.336** | **257.496** |
+
+The [client](../../scripts/benchmark_latency.py) ran 20 warmups then 150 measured calls per level. Each used a fresh card, a common timestamp and email group, and amounts cycling through USD 120, 250 and 1,500. AST comparison against `b7edddc` preserved payloads, client logic outside profiling, arguments, projection and pass criteria. PGDATA used a Docker volume, pg_wal reported ext2/ext3, and both fsync and synchronous_commit were on. Three workers each have a pool of 12 plus 12 overflow, giving 72 slots within the 80-slot limit.
+
+| Clients | HTTP p50 ms | p95 | p99 | Peak DB / 72 | Errors | Degraded |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 17.033 | 19.107 | 21.092 | 4 | 0 | 0 |
+| 10 | 37.843 | 50.965 | 58.161 | 13 | 0 | 0 |
+| 25 | 79.476 | 116.582 | 157.401 | 28 | 0 | 0 |
+| 50 | 133.049 | 260.751 | 278.375 | 52 | 0 | 0 |
+
+There were 680 unique transactions, zero duplicate IDs or keys and 680 each for outbox, projected and shadow. The three-worker metrics scrape returned HTTP 200 with 680 scores, durations and uncertainty widths each. The run measures a short burst on this machine. Sustained load, repeated hot cards and overflow histories need separate tests.
+
+## Where the 65.9 ms went
+
+The earlier estimate subtracted independent phase medians (13.91 ms) from client p50 (79.85 ms). The 65.94 ms difference cannot be assigned exactly to any single request. Two separate `--profile` runs now measure boundaries on each request. They use the same workload before and after the change. Treat these as diagnostics, separate from the throughput runs above.
+
+The first ten rows form **core**. The next nine components form **remaining**. Adding those two subtotals reproduces mean client time within 0.001 ms using the unrounded rows. In the new baseline at 25 clients, 25.901 ms of core work plus 63.043 ms outside those timers accounts for 88.945 ms. Commit, cleanup and routing alone account for 42.800 ms. Pool checkout averages under 1 ms there. The residual `other_ms` still includes uninstrumented application work. That bucket has no finer attribution.
+
+| Request mean (ms except SQL count) | v2.1 c25 | v2.2 c25 | v2.1 c50 | v2.2 c50 |
+|---|---:|---:|---:|---:|
+| claim | 7.137 | 8.418 | 15.352 | 20.114 |
+| history | 4.275 | 7.791 | 9.260 | 19.366 |
+| persist | 3.954 | in claim | 8.296 | in claim |
+| project | 5.622 | 5.624 | 11.683 | 15.186 |
+| redis_read | 1.999 | 1.721 | 1.963 | 2.216 |
+| redis_write | 1.853 | 1.998 | 1.851 | 1.446 |
+| onnx_infer | 0.841 | 1.474 | 0.807 | 1.724 |
+| shap | 0.188 | 0.401 | 0.178 | 0.414 |
+| metrics | 0.028 | 0.028 | 0.027 | 0.030 |
+| shadow_enqueue | 0.004 | 0.004 | 0.004 | 0.004 |
+| core | 25.901 | 27.459 | 49.422 | 60.499 |
+| pool_checkout_ms | 0.916 | 1.097 | 7.337 | 9.122 |
+| tx_commit_ms | 13.769 | 14.620 | 19.618 | 26.504 |
+| tx_cleanup_ms | 10.333 | 10.267 | 22.439 | 30.726 |
+| redis_dispatch_ms | 7.445 | 7.912 | 12.305 | 14.834 |
+| inference queue + wrapper | 2.741 | 3.226 | 5.855 | 7.320 |
+| SHAP queue + wrapper | 0.939 | 1.119 | 1.925 | 2.538 |
+| routing_ms | 18.698 | 0.406 | 39.711 | 0.536 |
+| transport_ms | 5.217 | 4.472 | 14.126 | 9.416 |
+| other_ms | 2.985 | 9.275 | 3.172 | 18.630 |
+| remaining | 63.043 | 52.394 | 126.488 | 119.625 |
+| total_http_ms | 88.945 | 79.853 | 175.910 | 180.124 |
+| db_conn_hold_ms | 49.261 | 44.845 | 87.288 | 99.034 |
+| event_loop_lag_ms | 5.363 | 5.801 | 13.948 | 16.113 |
+| inference_wall_ms | 3.583 | 4.700 | 6.662 | 9.043 |
+| shap_ms | 1.127 | 1.519 | 2.103 | 2.952 |
+| redis_wall_ms | 11.297 | 11.632 | 16.119 | 18.495 |
+| sql | 4.000 | 3.000 | 4.000 | 3.000 |
+
+All rows below total HTTP are overlapping diagnostics. Connection hold sums checkout-to-checkin time across sessions. Event-loop lag measures the largest callback delay beyond the 5 ms cadence per request. Inference and SHAP wall times include dispatch and scheduling. Subtracting their inner timings gives the wrapper rows. Redis wall time includes read, write and dispatch. Commit and cleanup split transaction exit. Transport is client time outside the server timer.
+
+At c=25, routing fell by 18.292 ms and mean HTTP by 9.092 ms. At c=50, mean HTTP rose by 4.214 ms. Higher history, commit and cleanup times absorbed the routing gain. Connection hold rose to 99.034 ms despite releasing the connection before feature and model work. These samples cannot isolate the effects of changing the model pair, SQL, cache and scheduling.
+
+<details>
+<summary>Per-phase distributions in ms, p50 / p95</summary>
+
+| Phase | v2.1 c25 | v2.2 c25 | v2.1 c50 | v2.2 c50 |
+|---|---:|---:|---:|---:|
+| claim | 6.898 / 12.450 | 8.150 / 15.198 | 14.243 / 25.639 | 19.433 / 34.822 |
+| history | 3.517 / 10.098 | 6.798 / 15.336 | 7.318 / 21.594 | 17.822 / 34.441 |
+| persist | 3.549 / 8.080 | in claim | 6.510 / 18.683 | in claim |
+| project | 5.201 / 11.401 | 5.573 / 10.663 | 11.342 / 19.847 | 14.521 / 27.938 |
+| redis_read | 1.467 / 5.181 | 1.267 / 4.056 | 1.317 / 5.399 | 1.192 / 6.386 |
+| redis_write | 1.397 / 4.980 | 1.315 / 5.403 | 1.419 / 4.761 | 1.093 / 3.154 |
+| onnx_infer | 0.615 / 2.378 | 1.137 / 3.283 | 0.606 / 1.978 | 1.382 / 3.669 |
+| shap | 0.000 / 0.717 | 0.000 / 1.599 | 0.000 / 0.680 | 0.000 / 1.657 |
+| metrics | 0.028 / 0.046 | 0.028 / 0.040 | 0.028 / 0.047 | 0.031 / 0.046 |
+| shadow_enqueue | 0.004 / 0.005 | 0.003 / 0.005 | 0.004 / 0.006 | 0.004 / 0.005 |
+| pool_checkout_ms | 0.036 / 0.065 | 0.049 / 0.424 | 0.038 / 56.316 | 0.056 / 69.087 |
+| tx_commit_ms | 13.515 / 19.130 | 14.618 / 20.695 | 19.117 / 27.057 | 24.707 / 42.103 |
+| tx_cleanup_ms | 9.265 / 18.870 | 9.730 / 19.343 | 21.901 / 35.748 | 32.167 / 52.482 |
+| redis_dispatch_ms | 6.824 / 12.714 | 6.698 / 17.957 | 11.511 / 21.742 | 13.855 / 24.013 |
+| routing_ms | 16.798 / 32.348 | 0.349 / 0.772 | 38.456 / 70.181 | 0.380 / 1.598 |
+| transport_ms | 5.161 / 8.533 | 3.617 / 7.290 | 11.370 / 42.330 | 9.149 / 16.916 |
+| other_ms | 2.948 / 3.591 | 8.889 / 15.173 | 3.105 / 3.889 | 18.053 / 29.695 |
+| total_http_ms | 83.971 / 124.070 | 82.714 / 110.938 | 169.735 / 311.654 | 189.250 / 295.237 |
+| db_conn_hold_ms | 48.793 / 65.879 | 45.327 / 61.748 | 82.352 / 130.021 | 102.783 / 142.610 |
+| event_loop_lag_ms | 5.642 / 9.026 | 4.779 / 9.084 | 9.274 / 34.564 | 11.201 / 49.760 |
+| inference_wall_ms | 3.431 / 5.922 | 4.191 / 9.386 | 5.724 / 11.425 | 8.803 / 14.083 |
+| shap_ms | 0.000 / 4.793 | 0.000 / 6.463 | 0.000 / 8.368 | 0.000 / 13.023 |
+| redis_wall_ms | 10.864 / 21.117 | 9.615 / 24.147 | 14.926 / 31.077 | 16.994 / 30.818 |
+
+</details>
+
+## Sequential SLA and failure recovery
+
+Each p95 in ms uses 100 measured requests after 10 warmups. All 18 cells passed the strict 40 ms sequential limit.
+
+| Path | Run | APPROVE | REVIEW | BLOCK |
+|---|---:|---:|---:|---:|
+| Container | 1 | 11.337 | 13.203 | 13.500 |
+| Container | 2 | 13.080 | 12.934 | 17.261 |
+| Container | 3 | 11.653 | 13.762 | 14.696 |
+| ASGI | 1 | 26.674 | 38.126 | 35.907 |
+| ASGI | 2 | 34.887 | 30.953 | 35.862 |
+| ASGI | 3 | 32.332 | 29.767 | 33.337 |
+
+Release HTTP recorded 990 matched pairs, 990 projected outbox rows and 990 samples per metric before the outage drill. With Redis stopped, four USD 250 calls all returned HTTP 200 REVIEW in degraded mode, with zero HTTP 500s. The recovery probe returned 200 with `degraded=false`.
+
+## Image accounting
+
+The backend grew from 380,434,931 to 382,362,281 bytes (+1,927,350 bytes), below 400,000,000. The single v2.0 runtime directory held 1,160,888 bytes. The two runtime directories now hold 1,147,742 and 1,367,772 bytes (+1,354,626 raw). Two isolated scratch-image comparisons with the same `WORKDIR /app` and `COPY ml/ ./ml/` measured 1,588,378 bytes for v2.0 and 3,491,261 bytes for the pair. The 1,902,883-byte difference is 98.7% of the release increase. The scratch layer digest differs from the release layer. This estimates the packaging effect and leaves 24,467 bytes of the release difference unexplained by that comparison. Application code also changed. Dependency declarations and lockfile were unchanged. The forbidden serving package count was zero.
+
+The rebuilt streaming worker measured 432,523,413 bytes. Both images ran as UID 10001 on read-only roots with zero mounts in isolated smoke checks. The worker runs relay and consumer commands. Drift runs separately in the ML environment. See the [release decision](../02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) and [reproduction commands](../../README.md).
+
+---
+
+# Historical results · WAVE_11 · PR-13 · Release v2.1.0
 
 ## Disk WAL and release decision
 

@@ -169,11 +169,13 @@ def anomaly(x, train, y):
     return np.column_stack([x, error]), device
 
 
-def fit_arm(arm, x, y, train, *, cpu_only=False, monotone=None, max_delta_step=None, sample_weight=None):
+def fit_arm(
+    arm, x, y, train, *, cpu_only=False, monotone=None, max_delta_step=None, sample_weight=None, unweighted=False
+):
     from lightgbm import LGBMClassifier
 
     backend = "CPU"
-    weight = (y[train] == 0).sum() / y[train].sum()
+    weight = 1.0 if unweighted else (y[train] == 0).sum() / y[train].sum()
     if arm == "Logistic":
         from sklearn.pipeline import make_pipeline  # type: ignore[import-untyped]
 

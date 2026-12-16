@@ -116,7 +116,7 @@ async def test_graph_live(compose_service, monkeypatch):
                 await store.lookup(**event(2000 + i, i + 10, "hot", str(i), str(i)))
             counts = [
                 await client.zcard(k)
-                async for k in client.scan_iter(match="{velocity}:*")
+                async for k in client.scan_iter(match="{fraud:config:token}:*")
                 if await client.type(k) == b"zset"
             ]
             assert max(counts) == 500 and counts.count(500) >= 3

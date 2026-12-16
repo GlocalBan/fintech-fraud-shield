@@ -57,7 +57,6 @@ def streaming(compose_stack):
                 Settings(
                     database_url=db.render_as_string(hide_password=False),
                     redis_url=f"redis://127.0.0.1:{ports['redis']}/0",
-                    model_artifacts_dir=ROOT / "ml/artifacts/v20/runtime",
                 )
             ),
             f"127.0.0.1:{published}",
