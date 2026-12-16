@@ -2,6 +2,12 @@
 
 **Accepted for PR-14 / v2.2.0** · Model decision **HOLD_MODEL_PROMOTION**
 
+## v2.2.1 · Control-plane authorization
+
+PR-15 retains this model pairing. The [shared guard](../../../backend/app/api/routes.py) checks `X-Admin-Token` on `GET /v1/rules`, `PUT /v1/rules/{rule_id}` and the promote and rollback operations under `/v1/models/{version}`. With a configured token, missing credentials return 401. Empty, duplicate or incorrect values return 403. The guard runs before a rule read, transaction or cache invalidation. See the [regression tests](../../../tests/test_serving.py).
+
+[Release Compose](../../../infra/docker-compose.release.yml) requires a token at startup. Outside that configuration, `require_admin_token` defaults to false and `admin_token=None` allows local access. The frozen [OpenAPI v1.0](../../../contracts/openapi.yaml) omits the Rules 401 and 403 responses.
+
 ## Context
 
 The [feature contract](../../../contracts/feature-contract.json) describes 16 columns. The lowest-loss model uses the original 12. The earlier evaluation stack measured throughput with a different model from the recommended Champion. The release must exercise the actual decision pair, preserve the 16-column event contract and keep model and rule changes visible across workers.
@@ -13,7 +19,7 @@ The [feature contract](../../../contracts/feature-contract.json) describes 16 co
 The [registry](../../../backend/app/ml/serving.py) checks the files in both private runtime directories against [release.json](../../../backend/app/ml/release.json), verifies the selection digest and release rule, and requires compatible categorical encodings. It creates one ordered input and uses the following bindings.
 
 | Role | Version in the measured service | Model input | Computation |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Active | `v1.2.0-DualONNX-c0743ae9a25e7975` | 16 → 12 | LightGBM / XGBoost 60/40, 1D |
 | Asynchronous shadow | `v2.2.0-TriONNX-db0dd5c7e34f99fc` | 16 → 16 | LightGBM / XGBoost / TabResNet 40/40/20, Smooth |
 
@@ -26,7 +32,7 @@ The [cache](../../../backend/app/services/config_cache.py) hashes sorted live ro
 1. The admin path commits first, publishes via SET, then checks PostgreSQL again for overlapping updates. The local cache lock serializes refreshes within a worker.
 2. The [read Lua script](../../../backend/app/feature_store/sliding_window.lua) returns the token with velocity data. A matching worker entry is reusable for up to five seconds from the start of its read. There is no separate token round trip on a hit.
 3. A missing or mismatched token requires a database refresh. SETNX can restore a lost key without overwriting another writer. If an obsolete key is still present, SETNX cannot replace it. A mismatch continues to cost reads. When the breaker is open the service can read PostgreSQL directly.
-4. A crash between the PostgreSQL commit and Redis publication can leave an old token matching a worker until its TTL expires. The two systems have no common atomic commit. The [cross-worker drill](../../../tests/test_release_v22.py) observed the new rule and role on the next calls after successful publication. Six requests succeeded after FLUSHDB and SCRIPT FLUSH and restored the same DB revision.
+4. The five-second TTL belongs to each worker. The Redis key has no `EX`. If publication fails after commit, a worker may reuse a matching stale entry until its local deadline. It then reloads from PostgreSQL even if Redis still holds the old token. The two systems have no common atomic commit. The [cross-worker drill](../../../tests/test_release_v22.py) observed the new rule and role on the next calls after successful publication. Six requests succeeded after FLUSHDB and SCRIPT FLUSH and restored the same DB revision.
 
 ### Transaction and concurrency boundaries
 

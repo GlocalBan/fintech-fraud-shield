@@ -1,13 +1,13 @@
 # ADR-005 · Amount-aware decision policy v1.1
 
-**Status** Accepted for Stage 5. Production rollout remains subject to the separate latency gate.
+**Status** · Accepted for Stage 5. Policy v1.1 remains in effect for v2.2.1. [ADR-007](ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) records the active and shadow models. The [latency report](../../03-performance/latency-benchmark-report.md) covers the separate serving gate.
 
 ## Decision
 
 For calibrated fraud probability p and non-negative exposure A in USD, minimize the following conditional expected costs. Hard rules are evaluated in ascending priority and rule ID order. The first match takes precedence. The ML recommendation is retained for audit.
 
 | Action | Legitimate | Fraud | Expected cost |
-|---|---:|---:|---|
+| --- | ---: | ---: | --- |
 | APPROVE | 0 | A | pA |
 | REVIEW | 5 | 4 + 0.20A | 4 + (1 − p) + 0.20pA |
 | BLOCK | 25 | 0 | 25(1 − p) |

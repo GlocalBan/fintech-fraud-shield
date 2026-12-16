@@ -1,4 +1,10 @@
-# Learned patterns · WAVE_03 to WAVE_12
+# Learned patterns · WAVE_03 through PR-15
+
+## v2.2.1 · Apply the same guard to control-plane reads and writes
+
+The Cross-Family Cold Audit found that Rules lacked the token check used for promotion and rollback. [PR-15](../../CHANGELOG.md) closed the P0 by sharing one guard across all four routes. Test missing, empty, wrong and repeated headers before checking an authorized write and readback. Verify that a rejected write leaves both the database and configuration cache untouched.
+
+The [sequential benchmark](../../scripts/benchmark_latency.py) needs the token for rule setup only. Keep scoring requests free of admin credentials. Verify both the strict [release configuration](../../infra/docker-compose.release.yml) and local operation with no token configured.
 
 ## WAVE_12 · Verify the decision end to end
 
@@ -42,7 +48,7 @@ A successful scrape can still reflect only one process. In the disk test, three 
 
 ## [LEARNED_PATTERN: Cost-Matrix-Dominance-Hold]
 
-The [policy](../../contracts/decision-policy.json) prices a legitimate review at USD 5 and a legitimate block at USD 25. Both prevent the entire fraud loss in this simulation. Blocking therefore has no cost advantage over review. LightGBM ranked ahead of logistic regression on PR-AUC, yet its policy cost USD 26,593.50 more on the same holdout. Keep promotion on HOLD until independent financial validation with new observations and realistic review capacity. See the [model card](../04-ml-reports/model-card.md).
+The historical [v1.0 cost matrix](../../contracts/decision-policy.json) priced a legitimate review at USD 5 and a legitimate block at USD 25. Both actions prevented the entire fraud loss in that simulation, so blocking had no cost advantage over review. Policy v1.1 accounts for missed fraud during review. LightGBM ranked ahead of logistic regression on PR-AUC, yet its policy cost USD 26,593.50 more on the same holdout. The original promotion was held pending a revised cost model. See the [model card](../04-ml-reports/model-card.md).
 
 ## [LEARNED_PATTERN: Pool-Safe-ACID-and-Savepoint]
 
@@ -58,7 +64,7 @@ The [live drill](../../tests/test_stream_replay.py) injects lost acknowledgement
 
 ## [LEARNED_PATTERN: Drift-Monitoring-Under-Hold]
 
-Use the [drift report](../04-ml-reports/drift-report.md) to inspect schema and missingness, card/device velocity, and reference-decile PSI on log1p(amount). SciPy supplies the two-sided monetary KS p-value and descriptive KS distances. Repeated entities and a small synthetic sample limit inference. Score drift is informational only while HOLD is active. No metric promotes a model or alters thresholds.
+Use the [drift report](../04-ml-reports/drift-report.md) to inspect schema and missingness, card/device velocity, and reference-decile PSI on log1p(amount). SciPy supplies the two-sided monetary KS p-value and descriptive KS distances. Repeated entities and a small synthetic sample limit inference. Score drift is informational only while `HOLD_MODEL_PROMOTION` is active. No metric promotes a model or alters thresholds.
 
 The separate ML monitoring process reads up to 10,000 latest sink events joined to local prediction snapshots. It rejects missing pre-migration vectors, mismatched schemas and model windows that do not match the packed Champion. Supply an appropriate baseline before monitoring another version. Keep `observed_label` and `label_observed_at` null until the v1.1 outcome is observed. Never treat a pending label as a negative.
 
@@ -70,7 +76,7 @@ The [lease drill](../../tests/test_db_schema_and_migrations.py) times an actual 
 
 ## [LEARNED_PATTERN: Container-Parity-Worker-Isolation]
 
-A development environment with all dependency groups can hide missing runtime imports. Build the streaming image with serving and stream dependencies and execute both entrypoints in their own non-root, read-only containers. Keep Evidently in the separate drift environment. Release startup requires an admin token. Validate the rendered configuration with synthetic credentials and test a missing token separately.
+A development environment with all dependency groups can hide missing runtime imports. Build the streaming image with serving and stream dependencies and execute both entrypoints in their own non-root, read-only containers. The separate ML process now uses SciPy for the amount KS test. Evidently remains in the locked drift dependency group. Release startup requires an admin token. Validate the rendered configuration with synthetic credentials and test a missing token separately.
 
 ## [LEARNED_PATTERN: Float64-Drift-Identity-Invariant]
 
@@ -129,7 +135,7 @@ Migration `0006` stores the **price used** and `effective_review_ops_cost` in bo
 For `strict_cohort`, wait for maturity for both classes. For `inverse_maturity_weighted`, let n be the number of mature orders and k the mature positives. Estimate F from their k observed delays. An early confirmed positive of age a receives raw weight `u = 1/max(F(a), 1/k)`. Set `s = k/(k + Σu)`, summing only over early positives.
 
 | Sample | Weight |
-|---|---:|
+| --- | ---: |
 | Mature negative | 1 |
 | Mature positive | s |
 | Early confirmed positive | s × u |

@@ -1,11 +1,19 @@
-# WAVE_12 · PR-14 · v2.2.0
+# Serving performance and release verification
+
+## v2.2.1 · PR-15 release smoke
+
+The backend built for the authorization check measured **382,362,299 bytes**. All **172/172 tests** passed with zero warnings. Both Rules operations returned 401 for a missing header, 403 for empty, wrong or duplicate values and 200 with a valid token. A rejected PUT left the rule absent. An authorized PUT followed by GET returned the saved rule.
+
+The hotfix preserved both runtime bundles, the serving dependencies and Dockerfiles. PR-15 did not repeat Disk-WAL or the sequential SLA measurements. The [release decision](../02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) remains `HOLD_MODEL_PROMOTION`.
+
+## WAVE_12 · PR-14 · v2.2.0 measurements
 
 ## Disk-WAL with the release pair
 
 The [release manifest](../../backend/app/ml/release.json) pins DualONNX v1.2.0 active and TriONNX v2.2.0 shadow. All 680 rows had this pair. The table compares service generations in requests/s. Earlier rows are historical measurements. v2.1 served the v2.0 evaluation bundle. The one-worker v1.2 run reached 40/40 DB connections at c=50 and failed its capacity gate.
 
 | Service | c=1 | c=10 | c=25 | c=50 |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | v1.2.0 | 52.448 | 80.476 | 93.985 | 84.377 |
 | v2.0.0 | 45.326 | 78.613 | 69.474 | 63.011 |
 | v2.1.0 | 55.833 | 122.849 | 264.136 | 226.466 |
@@ -14,7 +22,7 @@ The [release manifest](../../backend/app/ml/release.json) pins DualONNX v1.2.0 a
 The [client](../../scripts/benchmark_latency.py) ran 20 warmups then 150 measured calls per level. Each used a fresh card, a common timestamp and email group, and amounts cycling through USD 120, 250 and 1,500. AST comparison against `b7edddc` preserved payloads, client logic outside profiling, arguments, projection and pass criteria. PGDATA used a Docker volume, pg_wal reported ext2/ext3, and both fsync and synchronous_commit were on. Three workers each have a pool of 12 plus 12 overflow, giving 72 slots within the 80-slot limit.
 
 | Clients | HTTP p50 ms | p95 | p99 | Peak DB / 72 | Errors | Degraded |
-|---:|---:|---:|---:|---:|---:|---:|
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 17.033 | 19.107 | 21.092 | 4 | 0 | 0 |
 | 10 | 37.843 | 50.965 | 58.161 | 13 | 0 | 0 |
 | 25 | 79.476 | 116.582 | 157.401 | 28 | 0 | 0 |
@@ -29,7 +37,7 @@ The earlier estimate subtracted independent phase medians (13.91 ms) from client
 The first ten rows form **core**. The next nine components form **remaining**. Adding those two subtotals reproduces mean client time within 0.001 ms using the unrounded rows. In the new baseline at 25 clients, 25.901 ms of core work plus 63.043 ms outside those timers accounts for 88.945 ms. Commit, cleanup and routing alone account for 42.800 ms. Pool checkout averages under 1 ms there. The residual `other_ms` still includes uninstrumented application work. That bucket has no finer attribution.
 
 | Request mean (ms except SQL count) | v2.1 c25 | v2.2 c25 | v2.1 c50 | v2.2 c50 |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | claim | 7.137 | 8.418 | 15.352 | 20.114 |
 | history | 4.275 | 7.791 | 9.260 | 19.366 |
 | persist | 3.954 | in claim | 8.296 | in claim |
@@ -67,7 +75,7 @@ At c=25, routing fell by 18.292 ms and mean HTTP by 9.092 ms. At c=50, mean HTTP
 <summary>Per-phase distributions in ms, p50 / p95</summary>
 
 | Phase | v2.1 c25 | v2.2 c25 | v2.1 c50 | v2.2 c50 |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | claim | 6.898 / 12.450 | 8.150 / 15.198 | 14.243 / 25.639 | 19.433 / 34.822 |
 | history | 3.517 / 10.098 | 6.798 / 15.336 | 7.318 / 21.594 | 17.822 / 34.441 |
 | persist | 3.549 / 8.080 | in claim | 6.510 / 18.683 | in claim |
@@ -99,7 +107,7 @@ At c=25, routing fell by 18.292 ms and mean HTTP by 9.092 ms. At c=50, mean HTTP
 Each p95 in ms uses 100 measured requests after 10 warmups. All 18 cells passed the strict 40 ms sequential limit.
 
 | Path | Run | APPROVE | REVIEW | BLOCK |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Container | 1 | 11.337 | 13.203 | 13.500 |
 | Container | 2 | 13.080 | 12.934 | 17.261 |
 | Container | 3 | 11.653 | 13.762 | 14.696 |
@@ -109,15 +117,15 @@ Each p95 in ms uses 100 measured requests after 10 warmups. All 18 cells passed 
 
 Release HTTP recorded 990 matched pairs, 990 projected outbox rows and 990 samples per metric before the outage drill. With Redis stopped, four USD 250 calls all returned HTTP 200 REVIEW in degraded mode, with zero HTTP 500s. The recovery probe returned 200 with `degraded=false`.
 
-## Image accounting
+## v2.2.0 image accounting
 
-The backend grew from 380,434,931 to 382,362,281 bytes (+1,927,350 bytes), below 400,000,000. The single v2.0 runtime directory held 1,160,888 bytes. The two runtime directories now hold 1,147,742 and 1,367,772 bytes (+1,354,626 raw). Two isolated scratch-image comparisons with the same `WORKDIR /app` and `COPY ml/ ./ml/` measured 1,588,378 bytes for v2.0 and 3,491,261 bytes for the pair. The 1,902,883-byte difference is 98.7% of the release increase. The scratch layer digest differs from the release layer. This estimates the packaging effect and leaves 24,467 bytes of the release difference unexplained by that comparison. Application code also changed. Dependency declarations and lockfile were unchanged. The forbidden serving package count was zero.
+In v2.2.0 the backend grew from 380,434,931 to 382,362,281 bytes (+1,927,350 bytes), below 400,000,000. The single v2.0 runtime directory held 1,160,888 bytes. The two runtime directories now hold 1,147,742 and 1,367,772 bytes (+1,354,626 raw). Two isolated scratch-image comparisons with the same `WORKDIR /app` and `COPY ml/ ./ml/` measured 1,588,378 bytes for v2.0 and 3,491,261 bytes for the pair. The 1,902,883-byte difference is 98.7% of the release increase. The scratch layer digest differs from the release layer. This estimates the packaging effect and leaves 24,467 bytes of the release difference unexplained by that comparison. Application code also changed. Dependency declarations and lockfile were unchanged. The forbidden serving package count was zero.
 
 The rebuilt streaming worker measured 432,523,413 bytes. Both images ran as UID 10001 on read-only roots with zero mounts in isolated smoke checks. The worker runs relay and consumer commands. Drift runs separately in the ML environment. See the [release decision](../02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) and [reproduction commands](../../README.md).
 
 ---
 
-# Historical results · WAVE_11 · PR-13 · Release v2.1.0
+## Historical results · WAVE_11 · PR-13 · Release v2.1.0
 
 ## Disk WAL and release decision
 
@@ -126,7 +134,7 @@ Keep three Uvicorn workers. The winning service scored 264.136 requests/s at 25 
 The [benchmark](../../scripts/benchmark_latency.py) sent 20 warmups and 150 measured calls at each concurrency. Each payload uses a new card, the same timestamp and gmail.com with addr1 110. Amounts cycle through 120, 250 and 1,500 USD. PostgreSQL used a volume for PGDATA and ext2/ext3 for pg_wal, with fsync and synchronous_commit enabled. Client latencies are in ms. DB peaks are samples. Historical rows come from the WAVE_10 measurements below.
 
 | Clients | Build / workers | RPS | p50 | p95 | p99 | Errors | Degraded | DB peak | Saturated |
-|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | 1 | v1.2 / 1 | 52.448 | 18.611 | 23.836 | 28.155 | 0% | 0 | 2/40 | False |
 | 1 | v2.0 / 3 | 45.326 | 20.959 | 29.941 | 33.946 | 0% | 0 | 5/72 | False |
 | 1 | v2.1 / 3 | 55.833 | 17.832 | 21.161 | 22.431 | 0.000% | 0 | 5/72 | False |
@@ -147,7 +155,7 @@ The v2.1 release run exited 0 with 680 transactions, zero duplicate external IDs
 Both instrumented runs used three workers and 150 measured calls at this level. The v2.0 probe ran levels 1 and 25 (340 total including warmups). The v2.1 probe ran all four (680). Sampling overhead and prior population differ. Each pair is p50 / p95 in ms. Transaction timers include nested operations, so percentiles cannot be added.
 
 | Phase | v2.0 | v2.1 |
-|---|---:|---:|
+| --- | ---: | ---: |
 | INSERT and advisory lock | 313.3704 / 413.2891 | 6.7452 / 11.3231 |
 | History SELECT | 1.6877 / 8.5712 | 3.5487 / 9.4950 |
 | Persist prediction, case and outbox | 0.8990 / 2.2167 | 3.1069 / 7.5357 |
@@ -183,7 +191,7 @@ Build A compared two workers (20 + 15 each) and three (12 + 12 each). Both exite
 An intermediate build B lacked a UUID bind for the review CTE. It returned 503 on that path and persisted only 228 transactions. Its rates include errors and cannot count as successful throughput. The final statement generates a new UUID in PostgreSQL per inserted case. The instrumented final rerun exited 0 and independently matched all 680 records.
 
 | Clients | Build / workers | RPS | p50 | p95 | p99 | Errors | Degraded | DB peak | Saturated |
-|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | 1 | A / 2 | 43.225 | 21.207 | 31.063 | 33.434 | 0.000% | 0 | 3/70 | False |
 | 10 | A / 2 | 144.119 | 64.347 | 76.793 | 81.172 | 0.000% | 0 | 12/70 | False |
 | 25 | A / 2 | 151.632 | 152.837 | 176.477 | 261.534 | 0.000% | 0 | 27/70 | False |
@@ -206,7 +214,7 @@ An intermediate build B lacked a UUID bind for the review CTE. It returned 503 o
 Each cell is a client p95 in ms for 100 requests after 10 warmups. All 18 passed the strict 40 ms threshold.
 
 | Transport | Run | APPROVE | REVIEW | BLOCK |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Container | 1 | 15.471 | 14.215 | 14.440 |
 | Container | 2 | 14.089 | 14.805 | 14.355 |
 | Container | 3 | 14.567 | 15.010 | 16.753 |
@@ -232,7 +240,7 @@ Three workers avoided the 40-connection ceiling of the older release. Throughput
 Both runs used the same 20 warmups and 150 measurements per level. PostgreSQL reported max_connections 100, PGDATA on a volume, pg_wal on ext2/ext3, fsync on and synchronous_commit on. Each level started with the breaker closed. Peak connections are sampled. Latencies are client milliseconds.
 
 | Clients | Release / workers | RPS | p50 | p95 | p99 | Errors | Degraded | DB peak / limit | Reached |
-|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | 1 | v1.2 / 1 | 52.448 | 18.611 | 23.836 | 28.155 | 0% | 0/150 | 2/40 | No |
 | 1 | v2.0 / 3 | 45.326 | 20.959 | 29.941 | 33.946 | 0% | 0/150 | 5/72 | No |
 | 10 | v1.2 / 1 | 80.476 | 120.546 | 156.286 | 168.494 | 0% | 0/150 | 11/40 | No |
@@ -249,7 +257,7 @@ The baseline rerun used the archived v1.2.0 source, its 60/40 blend and a separa
 Each cell is p95 in ms for 100 measured calls after 10 warmups. The 40 ms limit applies to each cell independently. All 18 passed.
 
 | Path | Run | APPROVE | REVIEW | BLOCK |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Release HTTP | 1 | 26.507 | 25.227 | 23.948 |
 | Release HTTP | 2 | 25.973 | 22.148 | 25.088 |
 | Release HTTP | 3 | 21.864 | 26.110 | 20.686 |
@@ -280,7 +288,7 @@ python scripts/benchmark_latency.py --mode container-disk-load --concurrency 1,1
 ```
 
 | Wave | Clients | RPS | p50 ms | p95 ms | p99 ms | Errors | Degraded | Peak / API cap | At cap |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | 07 | 1 | 52.488 | 19.011 | 22.191 | 24.621 | 0% | 0/150 | 2/15 | No |
 | 07 | 10 | 122.343 | 77.383 | 114.684 | 120.877 | 0% | 150/150 | 11/15 | No |
 | 07 | 25 | 133.500 | 178.225 | 245.919 | 285.345 | 0% | 150/150 | 15/15 | Yes |
@@ -297,7 +305,7 @@ With the release backend running, stopping Redis produced four HTTP 200 response
 ## Sequential client p95 in ms
 
 | Topology | Run | APPROVE | REVIEW | BLOCK |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Release HTTP | 1 | 14.578 | 16.475 | 16.161 |
 | Release HTTP | 2 | 15.264 | 15.226 | 17.409 |
 | Release HTTP | 3 | 14.130 | 15.972 | 16.372 |
@@ -327,7 +335,7 @@ The separate HTTP client uses persistent connections on the Docker bridge agains
 The benchmark override replaces PostgreSQL tmpfs with project-local named volumes, checks the data mount and inspects the filesystem under pg_wal. Docker reported ext2/ext3, fsync on and synchronous_commit on. This measures the Docker VM disk, with no evidence of physical host power-loss protection. The standard release file retains ephemeral storage. All benchmark stacks are disposable.
 
 | Concurrency | RPS | p50 ms | p95 ms | p99 ms | HTTP error | Degraded / 150 | DB connections peak / max | API pool at limit |
-|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | 1 | 52.488 | 19.011 | 22.191 | 24.621 | 0% | 0 | 2 / 100 | No |
 | 10 | 122.343 | 77.383 | 114.684 | 120.877 | 0% | 150 | 11 / 100 | No |
 | 25 | 133.500 | 178.225 | 245.919 | 285.345 | 0% | 150 | 15 / 100 | Yes |
@@ -347,7 +355,7 @@ The default velocity budget is 15 ms per operation, with three consecutive failu
 ## Sequential regression
 
 | Topology | Run | APPROVE | REVIEW | BLOCK |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Container | 1 | 15.209 | 15.000 | 14.701 |
 | Container | 2 | 14.191 | 13.565 | 15.266 |
 | Container | 3 | 12.909 | 14.294 | 14.154 |
@@ -379,7 +387,7 @@ Release HTTP uses a separate read-only client container on the Compose network, 
 ## Client p95 in milliseconds
 
 | Mode | Measurement | Run | APPROVE | REVIEW | BLOCK | Exit |
-|---|---|---:|---:|---:|---:|---:|
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
 | container | Before, profiled | 1 | 14.533 | 15.262 | 15.495 | 0 |
 | container | Before, profiled | 2 | 15.187 | 15.893 | 15.231 | 0 |
 | container | Before, profiled | 3 | 14.573 | 15.763 | 15.530 | 0 |
@@ -406,7 +414,7 @@ Each cell gives median / p95 in ms over 300 measured requests per action, except
 ### Release HTTP
 
 | Phase | APPROVE before | APPROVE after | REVIEW before | REVIEW after | BLOCK before | BLOCK after |
-|---|---:|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | pool_ping | 1.6229 / 2.0200 | 0.0000 / 0.0000 | 1.6555 / 2.0190 | 0.0000 / 0.0000 | 1.6521 / 2.0023 | 0.0000 / 0.0000 |
 | redis_read | 0.4101 / 0.5221 | 0.4228 / 0.5667 | 0.4180 / 0.5394 | 0.4399 / 0.6437 | 0.4252 / 0.5435 | 0.4202 / 0.5719 |
 | onnx_infer | 0.1355 / 0.1928 | 0.1309 / 0.1737 | 0.1412 / 0.2007 | 0.1413 / 0.2200 | 0.1405 / 0.1887 | 0.1333 / 0.1791 |
@@ -421,7 +429,7 @@ Each cell gives median / p95 in ms over 300 measured requests per action, except
 ### Host ASGI
 
 | Phase | APPROVE before | APPROVE after | REVIEW before | REVIEW after | BLOCK before | BLOCK after |
-|---|---:|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | pool_ping | 4.8518 / 6.3568 | 0.0000 / 0.0000 | 4.8282 / 6.1819 | 0.0000 / 0.0000 | 4.8253 / 6.3984 | 0.0000 / 0.0000 |
 | redis_read | 0.9984 / 1.2199 | 0.9958 / 1.1836 | 1.0160 / 1.1847 | 1.0042 / 1.2139 | 1.0001 / 1.1919 | 1.0254 / 1.7754 |
 | onnx_infer | 0.1834 / 0.2345 | 0.1796 / 0.2323 | 0.1852 / 0.2321 | 0.1789 / 0.2278 | 0.1858 / 0.2637 | 0.1834 / 0.3062 |

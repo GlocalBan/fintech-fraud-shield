@@ -1,5 +1,7 @@
 # Fraud model ablation study
 
+This historical comparison describes the original training run. For the policy v1.1 loss comparison and the v2.2.1 serving decision, see the [model card](model-card.md).
+
 Run `python -m ml.src.train_benchmark` with the serving, ML, training and dev dependency groups installed. The JSON summary and model snapshots stay under the ignored processed directory. All rows below come from the same completed invocation. Seed 42 fixes sampling. GPU training may vary across executions.
 
 ## Chronological holdout
@@ -7,7 +9,7 @@ Run `python -m ml.src.train_benchmark` with the serving, ML, training and dev de
 Each time boundary starts at the timestamp of the 70th or 85th row percentile. Equal timestamps stay together. Purge the end of train and validation before the next split. The two gaps are 259,200 seconds for IEEE-CIS and 3,600 for ULB. This is one forward holdout with two purges.
 
 | Dataset | Split | Rows | Fraud | First second | Last second |
-|---|---|---:|---:|---:|---:|
+| --- | --- | ---: | ---: | ---: | ---: |
 | ieee-cis | Train | 403214 | 14115 | 86400 | 10178800 |
 | ieee-cis | Validation | 80760 | 2802 | 10438003 | 12892631 |
 | ieee-cis | Test | 88581 | 3083 | 13151880 | 15811131 |
@@ -28,7 +30,7 @@ SMOTE-Tomek uses only the most recent 100,000 training rows and produces 190,904
 PR-AUC is stepwise average precision on raw scores. Recall is the maximum at or below each empirical false positive rate. Brier and 15-bin equal-width ECE use validation-calibrated probabilities. The reference blocks raw scores at or above 0.5. The new policy charges the missed amount for fraud, USD 5 per false review and USD 25 per false block. Savings subtract policy loss from reference loss within each arm.
 
 | Dataset | Arm | Backend | Raw AP | Calibrated AP | R@0.5% | R@1% | Brier | ECE | Loss at 0.5 ($) | Policy loss ($) | Savings ($) |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | ieee-cis | Logistic | CPU | 0.082349 | 0.082418 | 0.000000 | 0.000000 | 0.032873 | 0.005890 | 620145.59 | 230647.45 | 389498.14 |
 | ieee-cis | LightGBM | CPU | 0.200393 | 0.192046 | 0.099254 | 0.159260 | 0.030509 | 0.002090 | 581426.69 | 257240.95 | 324185.74 |
 | ieee-cis | XGBoost | cuda:0 | 0.199781 | 0.190662 | 0.099578 | 0.157963 | 0.030571 | 0.001872 | 580378.04 | 270759.67 | 309618.37 |
@@ -42,7 +44,7 @@ PR-AUC is stepwise average precision on raw scores. Recall is the maximum at or 
 Fit isotonic and sigmoid on validation alone. Bound the isotonic slope by 10 using the lower envelope of the fitted curve and forward ramps from its knots. This prevents the original interpolation from amplifying float32 rounding near steep jumps. Compare validation Brier first and ECE on ties. The two numbers per calibrator are Brier and ECE. Search all tied-score cuts on validation. Under policy v1, both review and block prevent fraud, so the optimal feasible block cut is the largest binary64 value below 1. The review cut minimizes the sum of missed fraud and false alert costs. Retain full binary64 precision in both comparisons.
 
 | Dataset | Arm | Isotonic | Sigmoid | Selected | Review | Block | MLflow run |
-|---|---|---|---|---|---:|---:|---|
+| --- | --- | --- | --- | --- | ---: | ---: | --- |
 | ieee-cis | Logistic | 0.032209/0.000088 | 0.032293/0.001451 | isotonic | 0.024312896405919666 | 0.9999999999999999 | b26c52add8b8498a9ff1d1855923d3e2 |
 | ieee-cis | LightGBM | 0.030339/0.000238 | 0.030509/0.003249 | isotonic | 0.028433194177211355 | 0.9999999999999999 | 34564b3f4e4943d4884ef7bdc276a12b |
 | ieee-cis | XGBoost | 0.030449/0.000446 | 0.030637/0.003435 | isotonic | 0.025520483546004034 | 0.9999999999999999 | e8890b413154400b8f5a7715a89a0222 |
@@ -66,7 +68,7 @@ The ULB policy misses all 52 held-out frauds. Reject it for deployment even thou
 Elapsed week zero starts at the first held-out event. The last bucket can be partial. ULB spans less than one week.
 
 | Dataset | Arm | Week | Rows | Positives | Raw AP | Change from week 0 |
-|---|---|---:|---:|---:|---:|---:|
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
 | ieee-cis | Logistic | 0 | 21975 | 675 | 0.087680 | +0.000000 |
 | ieee-cis | Logistic | 1 | 20656 | 633 | 0.064895 | -0.022785 |
 | ieee-cis | Logistic | 2 | 20508 | 720 | 0.065067 | -0.022613 |

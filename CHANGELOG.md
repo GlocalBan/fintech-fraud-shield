@@ -1,54 +1,55 @@
 # Changelog
 
-## [Unreleased]
+## v2.2.1 · PR-15 · Rules authorization
 
-### PR-15 · v2.2.1 · Rules authorization
+**GO_FINAL_LOCK · 0 P0** after the Cross-Family Cold Audit fix. The [model decision](backend/app/ml/release.json) remains `HOLD_MODEL_PROMOTION`. DualONNX v1.2.0 is active and TriONNX v2.2.0 runs in shadow.
 
 - Require the same configured `X-Admin-Token` for listing and updating rules as for model promotion and rollback. Send it only during rule setup in the sequential benchmark.
+- Verify 172/172 tests with zero warnings and a 382,362,299-byte backend. The [release smoke test results](docs/03-performance/latency-benchmark-report.md) cover Rules authorization. Throughput and latency measurements remain those of v2.2.0.
 - Document the overlap requirement for selective IPS and remove the obsolete Evidently warning filter.
 
-### PR-14 · WAVE_12 · v2.2.0 · Projected Champion and rolling ensemble
+## v2.2.0 · PR-14 · WAVE_12 · Projected Champion and rolling ensemble
 
 - Keep DualONNX-1D v1.2 active via a verified 16 → 12 projection and serve TriONNX v2.2 as asynchronous shadow on the same 16-column input. Check both private bundles against the [manifest](backend/app/ml/release.json). [ADR-007](docs/02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) covers the Redis namespace change and coordinated rollback.
 - Read the PostgreSQL-derived configuration token with the Redis feature snapshot. Limit local reuse to five seconds. Recover missing tokens with SETNX. Narrow the transaction to a claim and dependent writes. Warm scoring uses three SQL statements, two EVALSHA calls and one advisory lock.
-- Select TriONNX 40/40/20 with Smooth calibration across three embargoed folds. [Hold promotion](docs/04-ml-reports/model-card.md) despite 7/7 component checks. Loss rose by USD 7,948.196, with increases in all four windows.
+- Select TriONNX 40/40/20 with Smooth calibration across three embargoed folds. [`HOLD_MODEL_PROMOTION`](docs/04-ml-reports/model-card.md) despite 7/7 component checks. Loss rose by USD 7,948.196, with increases in all four windows.
 - Exclude blocked authorizations from training cohorts, support bounded IPS and report [realized calibration](docs/04-ml-reports/drift-report.md). Use SciPy directly for the two-sided amount KS test. The W3 fit raised W4 loss by USD 242.134 under immediate labels. A 30-day wait left no eligible adjacent-window fit.
 - Measure [Disk-WAL](docs/03-performance/latency-benchmark-report.md) at 267.336 / 257.496 requests/s for 25 / 50 clients. Verify 680 projected and shadow rows, 18/18 sequential SLA cells, Redis recovery and a 382,362,281-byte backend. The full regression suite passed all 170 tests.
 
-### PR-13 · WAVE_11 · v2.1.0 · Scoring concurrency and calibration
+## v2.1.0 · PR-13 · WAVE_11 · Scoring concurrency and calibration
 
-- Retain the v1.2.0 production Champion. The [locked candidate](docs/04-ml-reports/model-card.md) passed all seven component checks and raised realized loss by USD 3,535.126. Paired mSPRT reported KEEP_CHAMPION. The v2.0 evaluation bundle and its drift reference remain unchanged.
+- `HOLD_MODEL_PROMOTION` retains the v1.2.0 production Champion. The [locked candidate](docs/04-ml-reports/model-card.md) passed all seven component checks and raised realized loss by USD 3,535.126. Paired mSPRT reported KEEP_CHAMPION. The v2.0 evaluation bundle and its drift reference remain unchanged.
 - Remove shared device and email advisory locks. Keep one card lock, replay duplicates under a SAVEPOINT and query exact overflow aggregates only on a Redis capacity signal. Reuse parameterized statements, generate review UUIDs in PostgreSQL and clear the metrics shards before starting workers.
 - Keep three workers with a 72-connection budget. The final [disk run](docs/03-performance/latency-benchmark-report.md) reached 264.136 RPS at 25 clients and 226.466 at 50. All 680 projections and shadows completed. The two-worker trial missed two projections. All 18 sequential p95 checks passed.
 
-### PR-12 · WAVE_10 · v2.0.0 · Entity history and multi-worker serving
+## v2.0.0 · PR-12 · WAVE_10 · Entity history and multi-worker serving
 
 - Extend the feature vector to 16 columns and reject v1 bundles. Use bounded transaction edges, exact distinct counts and committed aggregates at saturation. Preserve policy v1.1, OpenAPI and the six migrations.
-- Compare monotone trees, CUDA TabResNet and Venn-ABERS against the frozen references. Both datasets selected 1D calibration. Keep v1.2.0 in production. IEEE-CIS loss increased by USD 1,431.046 despite higher CP@100. See the [model card](docs/04-ml-reports/model-card.md) and [drift replay](docs/04-ml-reports/drift-report.md).
+- Compare monotone trees, CUDA TabResNet and Venn-ABERS against the frozen references. Both datasets selected 1D calibration. `HOLD_MODEL_PROMOTION` keeps v1.2.0 active. IEEE-CIS loss increased by USD 1,431.046 despite higher CP@100. See the [model card](docs/04-ml-reports/model-card.md) and [drift replay](docs/04-ml-reports/drift-report.md).
 - Run three Uvicorn workers within a 72-connection budget and aggregate Prometheus metrics via tmpfs. Pin FastAPI 0.141.1 to keep OpenTelemetry outside the backend. Both sequential paths passed all 18 checks. At 50 clients the pool stayed below capacity and throughput fell to 63.011 RPS. See the [benchmark](docs/03-performance/latency-benchmark-report.md).
 - Treat the new bundle as an evaluation candidate. Follow [ADR-006](docs/02-architecture/adr/ADR-006-v2-entity-graph-venn-abers-multiworker.md) for schema compatibility and rollback.
 
-### PR-11 · WAVE_09 · v1.3.0 · Closed-loop MLOps
+## v1.3.0 · PR-11 · WAVE_09 · Closed-loop MLOps
 
 - Add queue pressure to REVIEW cost on the existing Redis read and projection calls. Persist the price and effective cost through Alembic `0006` and publish both in event metadata. OPEN falls back to the v1.1 base cost.
 - Build as-of cohorts from scoring snapshots and delayed labels. Share mature positive weight with early confirmations according to the empirical delay CDF, preserving mature prevalence.
 - Add a read-only paired shadow mSPRT with a time-uniform lower bound. `PROMOTE_READY` requires an independent admin decision. Keep the v1.2.0 model, frozen contracts and migrations `0001`–`0005`.
 - Document the [feedback design](docs/02-architecture/learned-patterns.md) and [simulation results](docs/04-ml-reports/model-card.md). Release HTTP sequential p95 peaked at 17.699 ms. Backend and worker images measured 380,982,369 and 433,142,696 bytes.
 
-### PR-10 · WAVE_08 · v1.2.1
+## v1.2.1 · PR-10 · WAVE_08
 
 - Reorganize the [README](README.md) around financial outcomes, the seven ML stages, validation-locked model selection, deployment and known limits. The metrics refer to v1.2.0.
 - Set `alpha=1e-6` in the three sigmoid calibrators to preserve the previous regularization under scikit-learn 1.10. Load ONNX converters only during export so metadata checks avoid the legacy experimental imputer import in skl2onnx.
 - Restrict pytest filters to the NumPy deprecation in Evidently and the HTTPX warning in Starlette TestClient. All 129 tests passed with zero warnings. Contracts, serving code, artifacts and dependency lock remain unchanged.
 
-### PR-09.1 · WAVE_07.5 · v1.2.0
+## v1.2.0 · PR-09.1 · WAVE_07.5
 
 - Deploy the Validation-ranked DualONNX 60/40 blend. IEEE-CIS simulated loss fell by USD 1,347.210 versus rc1. High-amount bias remains 0.795506. The GPU TabResNet and amount-conditioned maps remain research artifacts. ULB has no promotion.
 - Combine both TreeSHAP vectors before ranking reasons. Run inference and explanation off the API loop. Use an isolated Redis loop, 25/50 ms timeouts, five failures and a five-second cooldown. The API pool defaults to 20 + 20.
 - Enroll the new identity under a transaction advisory lock only for an untouched rc1 seed. Keep the old weights available for rollback and preserve operator changes on restart. No migration or contract changes.
 - Close the local concurrent velocity hold. All 510 disk-backed events have projections and shadows. Sequential p95 passed all 18 runs. Concurrent p95 reached 316.420 ms at 25 clients. See [measurements](docs/03-performance/latency-benchmark-report.md).
 
-### Earlier changes
+## Earlier changes
 
 - PR-09 introduces the v1.2 DualONNX bundle with a distinct model identity. Keep the previous bundle and register the new identity before switching an existing deployment. High-amount bias improved on IEEE-CIS while simulated loss increased by USD 518.938 versus rc1.
 - Redis failures now return a degraded header and retain pending projections. The runtime adds review floors for missing velocity, small card bursts, rapid transactions and high-dollar cold starts. The frozen API body, decision costs and migrations are unchanged.

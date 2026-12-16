@@ -1,6 +1,8 @@
 # IEEE-CIS chronological replay · WAVE_12 · v2.2.0
 
-Active **DualONNX-1D v1.2.0** via 16 → 12 projection · Shadow **TriONNX v2.2.0** · policy_version `1.1` · HOLD_MODEL_PROMOTION · non_gating_while_hold = True.
+**Applicability to v2.2.1.** [PR-15](../../CHANGELOG.md) retained the same [model pair](../../backend/app/ml/release.json). The observations below belong to the v2.2.0 replay. The authorization patch did not trigger a new Holdout evaluation.
+
+Active **DualONNX-1D v1.2.0** via 16 → 12 projection · Shadow **TriONNX v2.2.0** · policy_version `1.1` · `HOLD_MODEL_PROMOTION` · non_gating_while_hold = True.
 
 All 88,581 held-out events, in four equal elapsed-time intervals. Tied timestamps stay together. Observed first and last seconds are shown. The fixed reference is the later Validation subwindow (40,380 rows). The gap before Holdout is 259,249 s.
 
@@ -9,7 +11,7 @@ The replay uses cached scores from the locked pass and manifest-verified USD fea
 Frozen 16-column schema `0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140`. Float32 vs float64 amount identity on the full reference file gave PSI = 0.0, KS p = 1.0.
 
 | Window | Event seconds | Rows | Schema | Max missing delta (pp) | Max velocity KS | Max zero-rate delta (pp) | log1p(amount) PSI | Amount KS p | Score KS |
-|---|---|---:|---|---:|---:|---:|---:|---:|---:|
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | W1 | 13151880..13816672 | 23,725 | PASS | 2.8904 | 0.062957 | 4.2110 | 0.001889 | 0.0007195 | 0.009205 |
 | W2 | 13816752..14481468 | 22,358 | PASS | 2.3913 | 0.085835 | 8.5835 | 0.004596 | 0.002817 | 0.040432 |
 | W3 | 14481550..15145773 | 22,604 | PASS | 4.1579 | 0.078959 | 7.8959 | 0.003867 | 0.003491 | 0.020328 |
@@ -22,7 +24,7 @@ Missingness includes imputation sentinels. Maxima are absolute. Zero velocity in
 The distribution checks above cover input quality and history, amounts and scores. The fourth leg uses final IEEE-CIS labels. ECE measures overall calibration. Bias divides the predicted fraud mass at USD 500 and above by the observed number of frauds there. A ratio outside [0.85, 1.15] triggers a diagnostic alert. A zero denominator is inconclusive.
 
 | Window | Rows ≥ 500 | Frauds ≥ 500 | Realized ECE | Bias ≥ 500 | Alert | Policy v1.1 loss USD |
-|---|---:|---:|---:|---:|---|---:|
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
 | W1 | 1,020 | 39 | 0.007255 | 1.133759 | No | 60,466.734 |
 | W2 | 868 | 44 | 0.009229 | 0.889836 | No | 55,162.924 |
 | W3 | 924 | 53 | 0.005408 | 0.815292 | Yes | 60,056.846 |
@@ -41,7 +43,7 @@ IEEE-CIS provides final labels without observation timestamps. The [simulation](
 **Availability at window close.** W1 and W2 were inside the interval. W3 triggered a fit on 22,604 rows assumed labeled by second 15,145,773. W4 started at 15,146,326. No W5 exists to evaluate the W4 alert.
 
 | W4 scenario | ECE | Bias ≥ 500 | Loss USD | Δ USD |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Static v1.2 | 0.006503 | 0.571226 | 66,353.264 | 0 |
 | Recalibrated on W3 | 0.007758 | 0.472883 | 66,595.398 | +242.134 |
 
@@ -62,7 +64,7 @@ The command checks the lock, score receipt, replay checksum, release role and ro
 Deltas are current minus reference in percentage points. Each velocity cell shows KS / zero-rate delta.
 
 | Feature | W1 | W2 | W3 | W4 |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | TransactionAmt | +0.000 | +0.000 | +0.000 | +0.000 |
 | ProductCD | +0.000 | +0.000 | +0.000 | +0.000 |
 | card1 | +0.000 | +0.000 | +0.000 | +0.000 |

@@ -1,6 +1,10 @@
-# Fraud scoring model card · WAVE_12 / PR-14
+# Fraud scoring model card
 
-## v2.2.0 · HOLD_MODEL_PROMOTION
+## v2.2.1 · PR-15 serving status
+
+The application release reached **GO_FINAL_LOCK · 0 P0**. Model selection remains **`HOLD_MODEL_PROMOTION`**. The [authorization hotfix](../../CHANGELOG.md) preserved all 11 runtime artifacts. The [release checks](../03-performance/latency-benchmark-report.md) recorded 172/172 passing tests and a 382,362,299-byte backend. All comparative results below retain their original evaluation versions.
+
+## v2.2.0 · WAVE_12 / PR-14 · `HOLD_MODEL_PROMOTION`
 
 Keep **v1.2.0 DualONNX-1D (60/40)** active. The v2.2.0 candidate passed 7/7 checks but cost USD 7,948.196 more than the incumbent under policy v1.1. It runs in shadow on the same 16-column snapshot. [ADR-007](../02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) describes the verified 12-column projection and [release manifest](../../backend/app/ml/release.json).
 
@@ -9,7 +13,7 @@ Keep **v1.2.0 DualONNX-1D (60/40)** active. The v2.2.0 candidate passed 7/7 chec
 The [evaluation pipeline](../../ml/src/evaluate_v2_2.py) used 16 contracted inputs. Each expanding fold trained unweighted LightGBM, XGBoost and a fresh TabResNet-MLP. The neural runs used an isolated Python 3.12 environment on RTX 4070 CUDA device 0. Each adjacent split leaves at least 259,200 seconds between periods. The archived v2.0 neural model only entered a separate 40,380-row late-Validation comparison after selection. Reusing a network trained through the earlier folds would invalidate their scores.
 
 | Fold | Train rows | Calibration rows | Evaluation rows | Last Train / first calibration second | Last calibration / first evaluation second | Selected loss USD |
-|---|---:|---:|---:|---|---|---:|
+| --- | ---: | ---: | ---: | --- | --- | ---: |
 | F1 | 323511 | 31053 | 39531 | 8016087 / 8275288 | 9130260 / 9389501 | 132,843.590 |
 | F2 | 367066 | 29178 | 39531 | 9130260 / 9389501 | 10208809 / 10468027 | 110,137.330 |
 | F3 | 404722 | 31338 | 39532 | 10208809 / 10468027 | 11374446 / 11633653 | 107,674.628 |
@@ -31,7 +35,7 @@ The Validation selection SHA-256 was `ad650f95dea55cbebe7d291c27ccde8a72f5390eb1
 Costs use observed labels, policy v1.1 and zero queue penalty. CP@100 measures card precision. A/R/B denote APPROVE, REVIEW and BLOCK. Bias is predicted fraud mass divided by observed fraud count for transactions of at least USD 500. The last column gives isolated p95 milliseconds for inference and attribution. v1.2 and v2.2 timings use this release's Validation harness. v2.0 and v2.1 retain the earlier export measurements.
 
 | Version | PR-AUC | CP@100 | Loss USD | Δ vs v1.2 | Bias ≥ 500 | A / R / B % | ECE | Brier | ONNX / attribution |
-|---|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
 | v1.2.0 | 0.201642 | 76% | 242,039.768 | 0.000 | 0.795506 | 80.490 / 18.801 / 0.709 | 0.004580 | 0.030527 | 0.546250 / 2.557625 |
 | v2.0.0 | 0.207288 | 79% | 243,470.814 | +1,431.046 | 0.805398 | 80.667 / 18.540 / 0.792 | 0.005095 | 0.030647 | 0.390895 / 0.381025 |
 | v2.1.0 | 0.195022 | 74% | 245,574.894 | +3,535.126 | 1.119126 | 81.836 / 17.287 / 0.877 | 0.003522 | 0.030667 | 0.044900 / 0.374050 |
@@ -46,7 +50,7 @@ All seven checks passed for PR-AUC, comparison to Logistic, comparison to always
 In the USD 500+ group, 218 of 3,750 transactions were fraudulent (5.8133%). The mean forecast rose from 4.6245% to 5.6420%, taking bias from 0.7955 to 0.9705. A correct total can still put risk on the wrong transactions. Global PR-AUC fell from 0.201642 to 0.196999 even though CP@100 rose one point. The policy also depends on amount and the action boundaries. The change in ranking is consistent with higher loss, but aggregate metrics alone cannot establish its cause.
 
 | Decision | Count v1.2 → v2.2 | Fraud count v1.2 → v2.2 | Loss v1.2 → v2.2 (USD) | Δ USD |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | APPROVE | 71,299 → 71,187 | 1,609 → 1,682 | 91,299.280 → 97,446.490 | +6,147.210 |
 | REVIEW | 16,654 → 16,427 | 1,297 → 1,110 | 139,465.488 → 135,641.474 | −3,824.014 |
 | BLOCK | 628 → 967 | 177 → 291 | 11,275.000 → 16,900.000 | +5,625.000 |
@@ -58,7 +62,7 @@ The additional 73 approved frauds and 225 extra legitimate blocks outweighed rev
 Bias and ECE pairs show v1.2 then v2.2. The alert uses the active model's high-amount interval [0.85, 1.15].
 
 | Window | Rows | v1.2 loss USD | v2.2 loss USD | Δ USD | Bias ≥ 500 | ECE | Alert |
-|---|---:|---:|---:|---:|---:|---:|---|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | W1 | 23,725 | 60,466.734 | 61,548.270 | +1,081.536 | 1.133759 / 1.314027 | 0.007255 / 0.006131 | No |
 | W2 | 22,358 | 55,162.924 | 56,734.660 | +1,571.736 | 0.889836 / 1.045283 | 0.009229 / 0.008538 | No |
 | W3 | 22,604 | 60,056.846 | 65,289.952 | +5,233.106 | 0.815292 / 1.013813 | 0.005408 / 0.011868 | Yes |
@@ -78,9 +82,9 @@ Successive releases examined the same chronological Holdout. Earlier outcomes in
 
 ---
 
-# Historical model card · WAVE_11 / PR-13
+## Historical model card · WAVE_11 / PR-13
 
-## v2.1.0 · HOLD_MODEL_PROMOTION
+## v2.1.0 · `HOLD_MODEL_PROMOTION`
 
 Keep DualONNX-1D v1.2.0 and its matching schema in production. The selected LightGBM increased IEEE-CIS loss by USD 3,535.126 despite passing all seven component checks. The 16-column v2.0 evaluation bundle remains in place. No deployment switch or drift reference replacement occurred.
 
@@ -91,7 +95,7 @@ The [training program](../../ml/src/evaluate_v2_1.py) fit 12 CPU trees on 403,21
 Blend LightGBM with XGBoost using LightGBM fractions 0.5, 0.6, 0.7, 0.8 and 1.0. Compare pooled isotonic, inductive Venn-ABERS and two amount slices. The optional neural branch was excluded. The isotonic curve limits slopes to 10 and corrects its intercept to preserve prevalence. The two slices split at USD 500. Their common local fraction is n / (n + 500), where n is the smaller slice count. Venn-ABERS tunes the escalation width on Validation. Select feasible candidates by realized loss, then distance from unit high-amount bias and PR-AUC. Refit calibration on Validation only.
 
 | γ | Best family | LGB weight | Calibration | δ | Loss USD | Bias ≥ 500 | REVIEW % |
-|---:|---|---:|---|---:|---:|---:|---:|
+| ---: | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | 0 | DualONNX | 0.8 | unweighted_venn_abers | 0.0 | 110,905.526 | 0.734366 | 17.095 |
 | 0.25 | LightGBM | 1.0 | unweighted_venn_abers | 0.0 | 111,692.342 | 0.742716 | 17.023 |
 | 0.5 | DualONNX | 0.7 | unweighted_2slice | — | 111,640.804 | 1.080192 | 15.867 |
@@ -106,7 +110,7 @@ Across 90 candidates the winner used γ = 1.5 and unweighted two-slice calibrati
 Use policy v1.1 at λ = 0. Intervals are 95% paired bootstrap estimates over 1,000 row resamples. CP@100 ranks card proxies. Logistic ranking uses raw scores. Monetary comparisons use the same label-conditional costs. Positive deltas indicate higher losses.
 
 | Model | PR-AUC [95% CI] | CP@100 | Loss USD | Δ vs v1.2 | A / R / B % | ECE | Brier |
-|---|---|---:|---:|---:|---|---:|---:|
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
 | Always-Approve | 0.034804 [0.033517, 0.035978] | 7% | 469,609.220 | +227,569.452 | 100.000 / 0.000 / 0.000 | 0.034804 | 0.034804 |
 | Logistic | 0.082349 [0.078323, 0.086597] | 36% | 279,862.016 | +37,822.248 | 81.014 / 18.049 / 0.937 | 0.005890 | 0.032873 |
 | v1.2 | 0.201642 [0.188655, 0.216031] | 76% | 242,039.768 | +0.000 | 80.490 / 18.801 / 0.709 | 0.004580 | 0.030527 |
@@ -114,7 +118,7 @@ Use policy v1.1 at λ = 0. Intervals are 95% paired bootstrap estimates over 1,0
 | v2.1 | 0.195022 [0.181847, 0.209161] | 74% | 245,574.894 | +3,535.126 | 81.836 / 17.287 / 0.877 | 0.003522 | 0.030667 |
 
 | Bias ratio / loss USD | < 25 | [25, 100) | [100, 500) | ≥ 500 |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Always-Approve | 0.000000 / 8,014.900 | 0.000000 / 69,836.270 | 0.000000 / 194,906.720 | 0.000000 / 196,851.330 |
 | Logistic | 0.979432 / 8,014.900 | 1.083550 / 65,049.910 | 1.184962 / 140,992.536 | 1.208925 / 65,804.670 |
 | v1.2 | 0.986944 / 7,682.692 | 1.054435 / 58,341.422 | 1.294664 / 124,736.000 | 0.795506 / 51,279.654 |
@@ -127,7 +131,7 @@ Validation export on 80,760 rows produced maximum absolute errors of 2.9784e-7 f
 
 ## Historical WAVE_10 / PR-12
 
-## v2.0.0 · Keep the incumbent
+## v2.0.0 · `HOLD_MODEL_PROMOTION`
 
 On IEEE-CIS, LightGBM-1D improved card precision and high-dollar calibration but increased realized v1.1 loss by USD 1,431.046 against DualONNX-1D. All seven component checks passed. The loss comparison and sequential evidence prevent promotion. Use the isolated v2 bundle for evaluation. The v1.2.0 Champion remains the deployment recommendation.
 
@@ -144,7 +148,7 @@ IVAP pools adjacent violators on either side of a hypothetical observation, usin
 Train 403,214 rows, Validation 80,760. Early end 11,328,233 s, late start 11,587,434 s, late end 12,892,631 s, Holdout start 13,151,880 s. NVIDIA GeForce RTX 4070 Laptop GPU on cuda:0 trained 28 epochs in 9.811 s. Opset 17 graph 146,317 bytes. Maximum absolute logit error 2.62e-06 over 1,000 rows.
 
 | Validation finalist | LGB / XGB / NN | Loss USD | Bias ≥ 500 | REVIEW % | δ | High-dollar loss before → after |
-|---|---|---:|---:|---:|---:|---:|
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
 | LightGBM-1D | 100 / 0 / 0 | 110,848.830 | 0.805936 | 17.499 | — | 19,476.900 → 19,476.900 |
 | DualONNX-Venn-Abers | 80 / 20 / 0 | 110,905.526 | 0.734366 | 17.095 | 0.0 | 20,466.100 → 19,802.700 |
 | DualONNX-1D | 90 / 10 / 0 | 111,108.446 | 0.806697 | 17.585 | — | 19,556.900 → 19,556.900 |
@@ -155,14 +159,14 @@ Train 403,214 rows, Validation 80,760. Early end 11,328,233 s, late start 11,587
 Locked **LightGBM-1D**. Holdout contains 3,083 positives in 88,581 rows. Both winners use 1D estimates. Intervals are diagnostic and the escalation count is 0. The point prediction can lie outside the separate IVAP interval. The v1.2 comparator is DualONNX-1D on IEEE-CIS and the retained rc1 research reference on ULB. Rank Logistic and ULB rc1 by raw score for continuity. Top 100 uses card proxies on IEEE-CIS and transactions on ULB. PR-AUC confidence intervals use 1,000 paired row bootstrap resamples.
 
 | Holdout | PR-AUC [95% CI] | Top 100 | Loss USD | A / R / B % | ECE | Brier |
-|---|---|---:|---:|---|---:|---:|
+| --- | --- | ---: | ---: | --- | ---: | ---: |
 | Always-Approve | 0.034804 [0.033517, 0.035978] | 7% | 469,609.220 | 100.000 / 0.000 / 0.000 | 0.034804 | 0.034804 |
 | Logistic | 0.082349 [0.078323, 0.086597] | 36% | 279,862.016 | 81.014 / 18.049 / 0.937 | 0.005890 | 0.032873 |
 | v1.2 | 0.201642 [0.188655, 0.216031] | 76% | 242,039.768 | 80.490 / 18.801 / 0.709 | 0.004580 | 0.030527 |
 | v2.0 | 0.207288 [0.192396, 0.222052] | 79% | 243,470.814 | 80.667 / 18.540 / 0.792 | 0.005095 | 0.030647 |
 
 | Bias ratio / loss USD | < 25 | [25, 100) | [100, 500) | ≥ 500 |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Always-Approve | 0.000000 / 8,014.900 | 0.000000 / 69,836.270 | 0.000000 / 194,906.720 | 0.000000 / 196,851.330 |
 | Logistic | 0.979432 / 8,014.900 | 1.083550 / 65,049.910 | 1.184962 / 140,992.536 | 1.208925 / 65,804.670 |
 | v1.2 | 0.986944 / 7,682.692 | 1.054435 / 58,341.422 | 1.294664 / 124,736.000 | 0.795506 / 51,279.654 |
@@ -175,7 +179,7 @@ IVAP table 40,057 bytes. Mean width 0.00081209. Width p50 / p95 / p99 = 0.000317
 Train 191,583 rows, Validation 34,478. Early end 136,949 s, late start 140,550 s, late end 147,727 s, Holdout start 151,328 s. NVIDIA GeForce RTX 4070 Laptop GPU on cuda:0 trained 17 epochs in 2.650 s. Opset 17 graph 144,148 bytes. Maximum absolute logit error 5.72e-06 over 1,000 rows.
 
 | Validation finalist | LGB / XGB / NN | Loss USD | Bias ≥ 500 | REVIEW % | δ | High-dollar loss before → after |
-|---|---|---:|---:|---:|---:|---:|
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
 | DualONNX-1D | 60 / 40 / 0 | 15.470 | 0.800423 | 0.000 | — | 0.000 → 0.000 |
 | LightGBM-1D | 100 / 0 / 0 | 20.420 | 0.959197 | 0.000 | — | 0.000 → 0.000 |
 | TriONNX-1D | 60 / 20 / 20 | 20.470 | 0.888336 | 0.006 | — | 0.000 → 0.000 |
@@ -186,14 +190,14 @@ Train 191,583 rows, Validation 34,478. Early end 136,949 s, late start 140,550 s
 Locked **DualONNX-1D**. Holdout contains 52 positives in 42,724 rows. Both winners use 1D estimates. Intervals are diagnostic and the escalation count is 0. The point prediction can lie outside the separate IVAP interval. The v1.2 comparator is DualONNX-1D on IEEE-CIS and the retained rc1 research reference on ULB. Rank Logistic and ULB rc1 by raw score for continuity. Top 100 uses card proxies on IEEE-CIS and transactions on ULB. PR-AUC confidence intervals use 1,000 paired row bootstrap resamples.
 
 | Holdout | PR-AUC [95% CI] | Top 100 | Loss USD | A / R / B % | ECE | Brier |
-|---|---|---:|---:|---|---:|---:|
+| --- | --- | ---: | ---: | --- | ---: | ---: |
 | Always-Approve | 0.001217 [0.000913, 0.001521] | 0% | 6,168.880 | 100.000 / 0.000 / 0.000 | 0.001217 | 0.001217 |
 | Logistic | 0.735514 [0.614584, 0.845678] | 40% | 4,136.326 | 99.618 / 0.323 / 0.059 | 0.000823 | 0.000973 |
 | v1.2 | 0.034286 [0.021487, 0.047473] | 7% | 4,806.584 | 99.583 / 0.396 / 0.021 | 0.000228 | 0.001177 |
 | v2.0 | 0.769196 [0.647496, 0.868056] | 41% | 2,558.930 | 99.906 / 0.049 / 0.044 | 0.000243 | 0.000420 |
 
 | Bias ratio / loss USD | < 25 | [25, 100) | [100, 500) | ≥ 500 |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Always-Approve | 0.000000 / 91.790 | 0.000000 / 484.730 | 0.000000 / 2,356.140 | 0.000000 / 3,236.220 |
 | Logistic | 0.781127 / 91.790 | 0.611801 / 207.970 | 0.741589 / 1,215.276 | 1.436606 / 2,621.290 |
 | v1.2 | 0.704023 / 91.790 | 1.058236 / 484.730 | 0.900713 / 1,643.788 | 0.930895 / 2,586.276 |
@@ -220,7 +224,7 @@ The serving bundle remains the validation-locked DualONNX-1D from v1.2.0. PR-11 
 **Settlement simulation.** The [feedback tests](../../tests/test_closed_loop_feedback.py) use 60 daily batches of 100 orders, eight frauds per day and delays from one to 30 days. There are 240 frauds among 3,000 mature orders. The weighted mode shares their weight with 119 early confirmations. For each method the estimated prevalence serves as a constant probability on the next 1,000 synthetic USD 100 orders, of which 80 are fraudulent.
 
 | Training labels | Fraud estimate | Action under v1.1 at λ = 0 | Realized loss (USD) |
-|---|---:|---|---:|
+| --- | ---: | --- | ---: |
 | Naive, all missing labels treated as negative | 5.9833% | APPROVE | 8,000 |
 | `strict_cohort` | 8% | REVIEW | 6,520 |
 | `inverse_maturity_weighted` | 8% | REVIEW | 6,520 |
@@ -238,7 +242,7 @@ Both gated cohorts contain zero immature negatives. Preserving mature prevalence
 A single NVIDIA GeForce RTX 4070 Laptop GPU ran PyTorch 2.14.1+cu130 on cuda:0. The 128-unit residual network used two LayerNorm/SiLU blocks with 0.2 dropout, amount-weighted BCE, AdamW, cosine annealing and seed 42. Signed-log inputs, train-only 0.1% and 99.9% clipping bounds and standardization are in the pure opset 17 graph. The IEEE-CIS graph uses the 12 frozen fields. ULB uses Amount and V3, V4, V7, V10, V11, V12, V14, V16, V17, V18 and V27. Its trees retain the original 29 inputs. ULB is a separate stress experiment.
 
 | Dataset | Train | Early / late Validation | Embargo s | Best / total epochs | Train s | ONNX bytes | PyTorch vs CPU ORT max error |
-|---|---:|---:|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | IEEE-CIS | 403,214 | 32,231 / 40,380 | 259,200 | 20 / 26 | 10.644844 | 144,205 | 2.38419e-6 |
 | ULB | 191,583 | 8,682 / 17,239 | 3,600 | 11 / 17 | 3.235977 | 144,148 | 5.72205e-6 |
 
@@ -247,7 +251,7 @@ Each export check used 1,000 early Validation rows with the trained network in C
 After selecting branch mappings, evaluate nine interior Dual weights and 36 interior Tri weights per dimension at increments of 0.1. Within each family prefer candidates improving high-amount bias and minimize Validation loss. Refit maps on Validation and lock the finalist ranking, graph hashes, native and prior selection digests before opening Holdout. The selection SHA-256 is `f762c6aaab84b6366a657fd7ea24cdf236b6bf014e5d474ef28c4bc0702cdc67`.
 
 | IEEE-CIS Validation rank | LGBM / XGB / NN | Loss USD | Bias ≥ 500 |
-|---|---|---:|---:|
+| --- | --- | ---: | ---: |
 | rc1 reference | 1 / 0 / 0 | 112,061.504 | 0.690005 |
 | 1 · Dual-1D | 0.6 / 0.4 / 0 | 110,689.526 | 0.771166 |
 | 2 · Tri-1D | 0.2 / 0.7 / 0.1 | 111,206.414 | 0.803997 |
@@ -259,7 +263,7 @@ After selecting branch mappings, evaluate nine interior Dual weights and 36 inte
 Accept the first finalist in Validation order that improves both loss and absolute high-amount bias versus rc1. Require all seven checks, covering paired PR-AUC gain over Logistic, lower loss than Logistic and always-approve separately, action limits, ONNX parity and latency together, scalar policy parity and all four calibration slices. ONNX limits are maximum difference below 1e-5 and p95 below 0.5 ms over 1,000 single-row calls.
 
 | Dataset | Candidate | PR-AUC | Top 100 | Loss USD | Bias ≥ 500 | A / R / B % | ONNX p95 ms | Gates |
-|---|---|---:|---:|---:|---:|---|---:|---:|
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: |
 | ieee-cis | rc1 | 0.200393 | 0.74 | 243,386.978 | 0.758644 | 81.379 / 17.880 / 0.742 | 0.077510 | 7/7 |
 | ieee-cis | wave07 | 0.202020 | 0.76 | 243,905.916 | 0.794487 | 80.288 / 19.001 / 0.711 | 0.094000 | 7/7 |
 | ieee-cis | DualONNX-1D | 0.201642 | 0.76 | 242,039.768 | 0.795506 | 80.490 / 18.801 / 0.709 | 0.092005 | 7/7 |
@@ -296,7 +300,7 @@ The model gate requires the primary comparison with Logistic, both financial bas
 Reused the frozen v1.1 native estimators. For each dataset, fit two calibration families on early Validation with three weighting schemes each (unweighted, log1p amount and square-root amount). Compare all 36 pairs across 11 weights on later Validation after the inner embargo. Recreate the rc1 comparator on early Validation to avoid reusing its later labels. Select minimum loss among candidates improving high-amount bias toward one. Break ties by the smaller absolute bias error. Refit chosen maps on Validation and freeze both datasets before scoring. The experiment reused earlier evaluation periods and needs a later independent cohort.
 
 | Dataset | Early / late rows | Embargo (s) | LightGBM | XGBoost | w | Val bias rc1 → blend | Val loss rc1 → blend |
-|---|---:|---:|---|---|---:|---:|---:|
+| --- | ---: | ---: | --- | --- | ---: | ---: | ---: |
 | ieee-cis | 32,231 / 40,380 | 259,200 | sigmoid/sqrt | isotonic/sqrt | 0.5 | 0.690005 → 0.778238 | 112,061.504 → 110,194.862 |
 | ulb | 8,682 / 17,239 | 3,600 | sigmoid/sqrt | isotonic/unweighted | 0.5 | 0.916471 → 0.957721 | 2,399.772 → 1,622.590 |
 
@@ -305,7 +309,7 @@ Selection SHA-256 `843bb4bc8850da5afdf58dc1a8c6cabb39e837ca2e6c09e11804b85002a9d
 ## Single-pass Holdout
 
 | Dataset | Model | PR-AUC [95% CI] | Top 100 | v1.1 loss | A / R / B (%) | Brier | ECE |
-|---|---|---:|---:|---:|---|---:|---:|
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
 | ieee-cis | rc1 | 0.200393 [0.187151, 0.214534] | 74% | 243,386.978 | 81.379 / 17.880 / 0.742 | 0.030509 | 0.002090 |
 | ieee-cis | blend | 0.202020 [0.188686, 0.217214] | 76% | 243,905.916 | 80.288 / 19.001 / 0.711 | 0.030547 | 0.004376 |
 | ieee-cis | Logistic | 0.082349 [0.078323, 0.086597] | 36% | 279,862.016 | 81.014 / 18.049 / 0.937 | 0.032873 | 0.005890 |
@@ -316,7 +320,7 @@ Selection SHA-256 `843bb4bc8850da5afdf58dc1a8c6cabb39e837ca2e6c09e11804b85002a9d
 IEEE-CIS uses 88,581 rows and Card Precision@100 by maximum score per card_uid proxy, with a hit for any fraud on the card. ULB has 42,724 rows and uses transaction Precision@100 because no card_uid exists. ULB Amount is treated numerically as USD-equivalent without FX conversion. Its high-amount bias moves farther from one and the paired PR-AUC interval against Logistic includes zero. ULB is a separate stress model. rc1 and Logistic use raw ranks for continuity with the earlier benchmark. Blend ranks use combined calibrated probabilities. Intervals use the same transaction-level resamples within each dataset, without clustering by card.
 
 | Dataset | Amount | Rows | Bias rc1 → blend | v1.1 loss rc1 → blend |
-|---|---|---:|---:|---:|
+| --- | --- | ---: | ---: | ---: |
 | ieee-cis | [0,25) | 6,548 | 0.912241 → 0.985095 | 7,674.988 → 7,741.836 |
 | ieee-cis | [25,100) | 45,725 | 0.993018 → 1.052959 | 58,904.774 → 58,377.054 |
 | ieee-cis | [100,500) | 32,558 | 1.232092 → 1.296000 | 125,878.552 → 125,898.372 |
@@ -353,7 +357,7 @@ The paired PR-AUC gain over Logistic is positive throughout its 95% interval. Un
 ## Population and limits
 
 | Window | Train rows / fraud | Validation rows / fraud | Test rows / fraud | Embargo (s) |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | IEEE-CIS | 403,214 / 14,115 | 80,760 / 2,802 | 88,581 / 3,083 | 259,200 |
 | ULB | 191,583 / 376 | 34,478 / 39 | 42,724 / 52 | 3,600 |
 
@@ -366,7 +370,7 @@ Use only the 12 contracted IEEE-CIS inputs in serving. ULB is a separate stress 
 The earlier Validation subwindow fits mappings. The later subwindow ranks them after another embargo. IEEE-CIS uses 32,231 fit and 40,380 comparison rows. ULB uses 8,682 and 17,239. The ranking order is v1.1 loss, Brier, log-loss, ECE and slice warnings. Comparisons use full precision. Bold names mark choices refit on all Validation rows. Bias is mean probability divided by actual fraud rate. Columns follow [0,25), [25,100), [100,500), [500,∞). See [ADR-005](../02-architecture/adr/ADR-005-amount-aware-decision-policy-v1-1.md).
 
 | Data | Model | Mapping | Loss | Brier | Log-loss | ECE | Bias 1 | Bias 2 | Bias 3 | Bias 4 |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | ieee-cis | Logistic | raw | 452,576.688 | 0.19771148 | 0.596194 | 0.388108 | 11.379 | 13.603 | 12.137 | 11.124 |
 | ieee-cis | Logistic | sigmoid | 133,819.842 | 0.03144040 | 0.136339 | 0.005837 | 1.572 | 1.016 | 0.776 | 1.249 |
 | ieee-cis | Logistic | **isotonic** | 130,716.618 | 0.03144603 | 0.140047 | 0.004281 | 1.526 | 0.953 | 0.829 | 1.421 |
@@ -397,14 +401,14 @@ Loss is the sum of label-conditional costs for the chosen actions. v1.0 reproduc
 ### ieee-cis · 88,581 transactions
 
 | Model | PR-AUC [95% CI] | Δ AP vs Logistic [95% CI] | Card Precision@100 | v1.0 | v1.1 | Δ Logistic | Δ Always | A / R / B (%) | Actions | Brier | ECE |
-|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: |
 | Always-Approve | 0.034804 [0.033517, 0.035978] | [-0.051192, -0.044083] | 7% | 469,609.22 | 469,609.220 | +189,747.204 | +0.000 | 100.000 / 0.000 / 0.000 | FAIL | 0.034804 | 0.034804 |
 | Logistic | 0.082349 [0.078323, 0.086597] | [0.000000, 0.000000] | 36% | 230,647.45 | 279,862.016 | +0.000 | -189,747.204 | 81.014 / 18.049 / 0.937 | PASS | 0.032873 | 0.005890 |
 | LightGBM | 0.200393 [0.187151, 0.214534] | [0.106725, 0.130185] | 74% | 257,240.95 | 243,386.978 | -36,475.038 | -226,222.242 | 81.379 / 17.880 / 0.742 | PASS | 0.030509 | 0.002090 |
 | XGBoost | 0.199781 [0.186695, 0.214885] | [0.106350, 0.130720] | 76% | 270,759.67 | 242,482.584 | -37,379.432 | -227,126.636 | 81.880 / 17.496 / 0.624 | PASS | 0.030651 | 0.003094 |
 
 | Model | Amount | n | Fraud | Mean probability | Bias | v1.1 loss | Bias [0.5, 2] |
-|---|---|---:|---:|---:|---:|---:|---|
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Always-Approve | [0,25) | 6,548 | 8.3079% | 0.0000% | 0.0000 | 8,014.900 | WARN |
 | Always-Approve | [25,100) | 45,725 | 2.8956% | 0.0000% | 0.0000 | 69,836.270 | WARN |
 | Always-Approve | [100,500) | 32,558 | 3.0622% | 0.0000% | 0.0000 | 194,906.720 | WARN |
@@ -425,14 +429,14 @@ Loss is the sum of label-conditional costs for the chosen actions. v1.0 reproduc
 ### ulb · 42,724 transactions
 
 | Model | PR-AUC [95% CI] | Δ AP vs Logistic [95% CI] | Transaction Precision@100 | v1.0 | v1.1 | Δ Logistic | Δ Always | A / R / B (%) | Actions | Brier | ECE |
-|---|---|---|---:|---:|---:|---:|---:|---|---|---:|---:|
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: |
 | Always-Approve | 0.001217 [0.000913, 0.001521] | [-0.844347, -0.613251] | 0% | 6,168.88 | 6,168.880 | +2,032.554 | +0.000 | 100.000 / 0.000 / 0.000 | FAIL | 0.001217 | 0.001217 |
 | Logistic | 0.735514 [0.614584, 0.845678] | [0.000000, 0.000000] | 40% | 3,079.81 | 4,136.326 | +0.000 | -2,032.554 | 99.618 / 0.323 / 0.059 | PASS | 0.000973 | 0.000823 |
 | LightGBM | 0.034286 [0.021487, 0.047473] | [-0.805671, -0.583552] | 7% | 6,945.12 | 4,806.584 | +670.258 | -1,362.296 | 99.583 / 0.396 / 0.021 | PASS | 0.001177 | 0.000228 |
 | XGBoost | 0.756883 [0.634465, 0.863664] | [-0.018657, 0.075425] | 40% | 2,522.40 | 2,379.720 | -1,756.606 | -3,789.160 | 99.766 / 0.124 / 0.110 | PASS | 0.000453 | 0.000339 |
 
 | Model | Amount | n | Fraud | Mean probability | Bias | v1.1 loss | Bias [0.5, 2] |
-|---|---|---:|---:|---:|---:|---:|---|
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Always-Approve | [0,25) | 24,727 | 0.1254% | 0.0000% | 0.0000 | 91.790 | WARN |
 | Always-Approve | [25,100) | 10,929 | 0.0823% | 0.0000% | 0.0000 | 484.730 | WARN |
 | Always-Approve | [100,500) | 5,972 | 0.1507% | 0.0000% | 0.0000 | 2,356.140 | WARN |

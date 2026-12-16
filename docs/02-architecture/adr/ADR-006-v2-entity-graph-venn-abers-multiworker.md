@@ -1,13 +1,13 @@
 # ADR-006 · Entity history, predictive intervals and three scoring processes
 
-**Status** · Accepted for v2.0.0 evaluation. Model promotion remains on hold.
+**Status** · Historical v2.0.0 evaluation decision, `HOLD_MODEL_PROMOTION`. The locks and deployment instructions below describe that evaluation. PR-13 removed shared device and email locks. [ADR-007](ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) defines the projection and registry used by v2.2.1.
 
 ## Decision
 
 Keep the v1.1 decision policy, HTTP response DTO and migrations 0001–0006 stable. Version the [feature contract](../../../contracts/feature-contract.json) because the inference vector changes. Its first 12 positions retain their meanings. The existing `device_tx_count_1h` stays in place and `distinct_cards_per_device_24h` resolves to `device_distinct_cards_24h`. Append exactly four integer counts.
 
 | New column | Source | Distinct endpoint | Window |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `distinct_devices_per_card_7d` | card | device | [t−604800 s, t) |
 | `distinct_cards_per_email_24h` | email key | card | [t−86400 s, t) |
 | `distinct_cards_per_device_1h` | device | card | [t−3600 s, t) |

@@ -1,14 +1,16 @@
 # Temporal data audit
 
+The [model card](model-card.md) uses IEEE-CIS as the primary evaluation and ULB as a separate stress test. The totals below precede temporal purging. The [ablation study](imbalance-ablation-study.md) reports the rows retained in each split.
+
 Run `python -m ml.src.eda_temporal_audit` from the project root. Elapsed weeks start at the first event of each dataset. Weekly fraud rates describe the labels, independent of model performance.
 
 | Dataset | Events | Fraud | Rate | First second | Last second |
-|---|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: |
 | ieee-cis | 590540 | 20663 | 3.499001% | 86400 | 15811131 |
 | ulb | 284807 | 492 | 0.172749% | 0 | 172792 |
 
 | Dataset | Elapsed week | Events | Fraud | Rate |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | ieee-cis | 0 | 27596 | 804 | 2.913466% |
 | ieee-cis | 1 | 28463 | 717 | 2.519060% |
 | ieee-cis | 2 | 35701 | 869 | 2.434105% |
