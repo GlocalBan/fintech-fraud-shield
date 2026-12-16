@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### PR-15 · v2.2.1 · Rules authorization
+
+- Require the same configured `X-Admin-Token` for listing and updating rules as for model promotion and rollback. Send it only during rule setup in the sequential benchmark.
+- Document the overlap requirement for selective IPS and remove the obsolete Evidently warning filter.
+
 ### PR-14 · WAVE_12 · v2.2.0 · Projected Champion and rolling ensemble
 
 - Keep DualONNX-1D v1.2 active via a verified 16 → 12 projection and serve TriONNX v2.2 as asynchronous shadow on the same 16-column input. Check both private bundles against the [manifest](backend/app/ml/release.json). [ADR-007](docs/02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) covers the Redis namespace change and coordinated rollback.

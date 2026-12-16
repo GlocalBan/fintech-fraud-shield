@@ -30,6 +30,10 @@ The distribution checks above cover input quality and history, amounts and score
 
 The largest score KS distance was 0.040432 in W2. High-amount underprediction appeared later despite low overall ECE. These diagnostics do not authorize a model switch.
 
+**Positivity / overlap.** `selective_ips` requires a nonzero probability of observing outcomes in every target group.
+If a deterministic BLOCK policy censors an entire group, clipping IPS weights cannot recover its outcomes.
+Exploration traffic with observed labels would be needed to estimate risk in that group.
+
 ## Separate forward response experiment · W3 → W4
 
 IEEE-CIS provides final labels without observation timestamps. The [simulation](../../ml/src/drift_monitor.py) admits a source label only if its assumed availability is strictly before the first event in the next window. It uses the shared [Smooth fit](../../ml/src/evaluate_v2_2.py) on active scores and amounts from that source alone. Target outcomes never select the intervention.

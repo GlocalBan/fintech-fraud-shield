@@ -314,7 +314,7 @@ $body = @{
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/scoring -ContentType "application/json" -Headers @{"Idempotency-Key" = "wave03-demo-001"} -Body $body
 ```
 
-Các endpoint vận hành gồm `/healthz`, `/readyz`, `/metrics` và `GET /v1/models`. Khi cấu hình `FRAUD_ADMIN_TOKEN`, các lệnh `POST /v1/models/{version}/promote` và `POST /v1/models/{version}/rollback` yêu cầu header `X-Admin-Token`. Thiếu token trả `401`, token sai trả `403`. Giới hạn truy cập mạng cho các thao tác thay đổi model và rule.
+Các endpoint vận hành gồm `/healthz`, `/readyz`, `/metrics` và `GET /v1/models`. Từ v2.2.1, khi cấu hình `FRAUD_ADMIN_TOKEN`, cả `GET /v1/rules`, `PUT /v1/rules/{rule_id}`, `POST /v1/models/{version}/promote` và `POST /v1/models/{version}/rollback` đều yêu cầu đúng một header `X-Admin-Token`. Thiếu header trả `401`. Header rỗng, sai hoặc lặp trả `403`. Release bắt buộc cấu hình token. Khi chạy local với `admin_token=None`, các endpoint này vẫn dùng được mà không cần header.
 
 Tắt môi trường local bằng `docker compose -f infra/docker-compose.yml --profile core down`.
 

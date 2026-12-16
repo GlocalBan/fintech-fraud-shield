@@ -77,7 +77,11 @@ def build_dataset(
     psmt_days: int = 30,
     mode: Mode = "strict_cohort",
 ) -> Cohort:
-    """Treat absence as a negative only after PSMT. Never expose future labels in returned samples."""
+    """Treat absence as a negative only after PSMT. Never expose future labels in returned samples.
+
+    Selective IPS requires positivity (overlap). A deterministic BLOCK can leave a group
+    with zero observation probability. Recovering its outcomes requires exploration traffic.
+    """
     ref = utc(reference_time)
     window = horizon(psmt_days)
     if mode not in ("strict_cohort", "inverse_maturity_weighted", "selective_ips"):

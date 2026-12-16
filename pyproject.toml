@@ -40,7 +40,6 @@ warn_unused_ignores = true
 
 [tool.pytest.ini_options]
 filterwarnings = [
-    'ignore:numpy\.core is deprecated.*:DeprecationWarning:evidently\..*',
     'ignore:Using `httpx` with `starlette\.testclient` is deprecated.*:starlette.exceptions.StarletteDeprecationWarning:(fastapi|starlette)\.testclient$',
 ]
 testpaths = ["tests"]

@@ -243,8 +243,9 @@ def report(args, rows):
     return verdict(samples, args.threshold_ms)
 
 
-async def workload(args, request):
+async def workload(args, request, *, admin_token: str | None = None):
     rows = []
+    rule_headers = {"X-Admin-Token": admin_token} if admin_token is not None else {}
     for key, action, minimum in (("FORCE_REVIEW", "REVIEW", 200), ("HARD_BLOCK", "BLOCK", 300)):
         rule = {
             "rule_id": key,
@@ -253,7 +254,7 @@ async def workload(args, request):
             "enabled": True,
             "all": [{"field": "amount", "op": "gte", "value": minimum}],
         }
-        reply, _ = await request("PUT", "/v1/rules/" + key, rule, {})
+        reply, _ = await request("PUT", "/v1/rules/" + key, rule, rule_headers)
         if reply != rule:
             raise ValueError("Rule setup failed")
     cases = [("APPROVE", 120), ("REVIEW", 200), ("BLOCK", 300)]
@@ -316,7 +317,8 @@ async def measure(settings, args):
             app.state.registry.meta["challenger_family"],
             flush=True,
         )
-        status = await workload(args, request)
+        token = settings.admin_token
+        status = await workload(args, request, admin_token=token.get_secret_value() if token is not None else None)
         await asyncio.wait_for(app.state.shadow.queue.join(), timeout=30)
         if app.state.shadow_errors._value.get():
             raise RuntimeError("Shadow failures during benchmark")
@@ -324,6 +326,7 @@ async def measure(settings, args):
 
 
 def network_client(args):
+    import os
     from http.client import HTTPConnection
 
     conn = HTTPConnection("backend", 8000, timeout=15)
@@ -337,7 +340,7 @@ def network_client(args):
         return json.loads(data), response.headers
 
     try:
-        return asyncio.run(workload(args, request))
+        return asyncio.run(workload(args, request, admin_token=os.environ["FRAUD_ADMIN_TOKEN"]))
     finally:
         conn.close()
 
@@ -502,7 +505,8 @@ def container(args):
             "no-new-privileges:true",
             "--network",
             project + "_default",
-            *(["--env", "FRAUD_DATABASE_URL"] if disk else []),
+            "--env",
+            "FRAUD_DATABASE_URL" if disk else "FRAUD_ADMIN_TOKEN",
             "-i",
             tag,
             "python",

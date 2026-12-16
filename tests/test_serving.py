@@ -71,6 +71,49 @@ async def test_admin_token(monkeypatch, event):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+async def test_rules_admin_token(monkeypatch, method):
+    token = secrets.token_hex(24)
+    monkeypatch.setenv("FRAUD_ADMIN_TOKEN", token)
+    app = create_app()
+    app.state.error = None
+    db = app.state.db = MagicMock()
+    db.session.return_value.__aenter__.return_value.scalars = AsyncMock(return_value=[])
+    app.state.config = Mock(changed=AsyncMock())
+    rule = {
+        "rule_id": "FORCE_REVIEW",
+        "priority": 1,
+        "enabled": True,
+        "all": [{"field": "amount", "op": "gte", "value": 200}],
+        "action": "REVIEW",
+    }
+    url = "/v1/rules" if method == "GET" else "/v1/rules/" + rule["rule_id"]
+    body = None if method == "GET" else rule
+    header = ("X-Admin-Token", token)
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+        for headers, expected in [
+            ([], 401),
+            ([("X-Admin-Token", "")], 403),
+            ([("X-Admin-Token", "wrong")], 403),
+            ([header, header], 403),
+        ]:
+            response = await client.request(method, url, json=body, headers=headers)
+            assert response.status_code == expected
+        db.session.assert_not_called()
+        db.transaction.assert_not_called()
+        app.state.config.changed.assert_not_awaited()
+
+        response = await client.request(method, url, json=body, headers=[header])
+        assert response.status_code == 200
+        assert response.json() == ([] if method == "GET" else rule)
+        if method == "PUT":
+            app.state.config.changed.assert_awaited_once()
+
+        app.state.settings = Settings(admin_token=None, require_admin_token=False)
+        assert (await client.request(method, url, json=body)).status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_seed_role_thresholds():
     session = MagicMock(execute=AsyncMock(), scalar=AsyncMock(return_value=None))
     registry = Mock(

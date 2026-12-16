@@ -142,8 +142,23 @@ async def change_case(case_id: Opaque, body: Change, request: Request):
         return await case_service.resolve(session, case_id, body.event, body.expected_version)
 
 
+def _require_admin_token(request: Request) -> None:
+    token = request.app.state.settings.admin_token
+    if token is not None:
+        values = request.headers.getlist("X-Admin-Token")
+        if not values:
+            raise HTTPException(401)
+        if (
+            len(values) != 1
+            or not values[0]
+            or not secrets.compare_digest(values[0].encode("utf-8"), token.get_secret_value().encode("utf-8"))
+        ):
+            raise HTTPException(403)
+
+
 @router.get("/rules")
 async def rules(request: Request):
+    _require_admin_token(request)
     async with ready(request).db.session() as session:
         rows = await session.scalars(select(RiskRule).order_by(RiskRule.priority, RiskRule.rule_id.collate("C")))
         return [scoring_service.rule_dict(r) for r in rows]
@@ -151,6 +166,7 @@ async def rules(request: Request):
 
 @router.put("/rules/{rule_id}")
 async def put_rule(rule_id: Opaque, body: Rule, request: Request):
+    _require_admin_token(request)
     if rule_id != body.rule_id:
         raise HTTPException(422)
     values = body.model_dump()
@@ -172,17 +188,7 @@ async def models(request: Request):
 
 @router.post("/models/{version}/{event}", include_in_schema=False)
 async def promote(version: Opaque, event: Literal["promote", "rollback"], request: Request):
-    token = request.app.state.settings.admin_token
-    if token is not None:
-        values = request.headers.getlist("X-Admin-Token")
-        if not values:
-            raise HTTPException(401)
-        if (
-            len(values) != 1
-            or not values[0]
-            or not secrets.compare_digest(values[0].encode("utf-8"), token.get_secret_value().encode("utf-8"))
-        ):
-            raise HTTPException(403)
+    _require_admin_token(request)
     state = ready(request)
     async with state.db.transaction() as session:
         result = await model_service.swap(session, state.registry, version, rollback=event == "rollback")
