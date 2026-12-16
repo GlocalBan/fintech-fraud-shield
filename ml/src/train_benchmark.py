@@ -39,7 +39,7 @@ def feature_order():
 def build_dataset():
     order = feature_order()
     DATA.mkdir(parents=True, exist_ok=True)
-    target = DATA / "ieee_cis_features.parquet"
+    target = DATA / "ieee_cis_features_v2.parquet"
     transactions = RAW / "ieee-cis/train_transaction.csv"
     identity = RAW / "ieee-cis/train_identity.csv"
     if target.exists() and target.stat().st_mtime > max(
@@ -169,7 +169,7 @@ def anomaly(x, train, y):
     return np.column_stack([x, error]), device
 
 
-def fit_arm(arm, x, y, train, *, cpu_only=False):
+def fit_arm(arm, x, y, train, *, cpu_only=False, monotone=None, max_delta_step=None):
     from lightgbm import LGBMClassifier
 
     backend = "CPU"
@@ -236,6 +236,12 @@ def fit_arm(arm, x, y, train, *, cpu_only=False):
         )
     if arm != "SMOTE-LightGBM":
         tx, ty = x[train], y[train]
+    if max_delta_step is not None:
+        model.set_params(max_delta_step=max_delta_step)
+    if monotone is not None:
+        if arm not in ("LightGBM", "XGBoost") or len(monotone) != tx.shape[1]:
+            raise ValueError("Monotone constraints require a matching tree feature vector")
+        model.set_params(monotone_constraints=tuple(monotone) if arm == "XGBoost" else list(monotone))
     model.fit(tx, ty)
     if arm == "XGBoost":
         backend = json.loads(model.get_booster().save_config())["learner"]["generic_param"]["device"]

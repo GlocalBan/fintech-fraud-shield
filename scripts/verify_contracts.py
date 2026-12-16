@@ -79,14 +79,14 @@ def main():
         Draft202012Validator.check_schema(schema)
 
     expected = feature.pop("schema_hash")
-    require(expected == "fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07", "Frozen feature hash")
+    require(expected == "0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140", "Frozen feature hash")
     canonical = json.dumps(feature, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
     require(hashlib.sha256(canonical.encode("utf-8")).hexdigest() == expected, "Feature schema hash drift")
     order = feature["x-model-feature-order"]
     require(order == feature["required"] and len(order) == len(set(order))
             and set(order) == feature["properties"].keys(), "Feature vector order does not match its schema")
     names = [entry["name"] for entry in feature["x-velocity"]["features"]]
-    require(len(names) == 7 and len(set(names)) == 7 and order[-7:] == names, "Expected seven ordered velocity features")
+    require(len(order) == 16 and len(names) == 11 and order[5:] == names, "Expected eleven ordered velocity features")
     require(api["openapi"] == "3.1.0", "Expected OpenAPI 3.1.0")
     for path in api["paths"].values():
         for method, operation in path.items():
@@ -107,7 +107,7 @@ def main():
             keys.add(key)
     require((CONTRACTS / "events-and-locks.md").read_text(encoding="utf-8").strip(), "Missing events contract")
     validate_policy(policy)
-    require(feature["version"] == "1.0" and api["info"]["version"] == "1.0",
+    require(feature["version"] == "2.0" and api["info"]["version"] == "1.0",
             "Unexpected contract version")
 
     hooks_path = ROOT / ".codex" / "hooks.json"
@@ -122,7 +122,7 @@ def main():
         config = tomllib.loads((hooks_path.parent / "config.toml").read_text(encoding="utf-8"))
         require(config["sandbox_mode"] == "workspace-write" and "default_permissions" not in config, "Conflicting sandbox")
         print("Codex hooks JSON and config TOML validated.")
-    print(f"v1.0 features/API and v1.1 policy validated, schema_hash={expected}")
+    print(f"v2.0 features, v1.0 API and v1.1 policy validated, schema_hash={expected}")
 
 
 if __name__ == "__main__":

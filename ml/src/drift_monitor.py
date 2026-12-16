@@ -172,7 +172,7 @@ def render(result, source):
 async def run(db, path: Path, source="Latest consumed window"):
     from backend.app.ml.serving import Registry
 
-    bundle = ROOT / "ml/artifacts"
+    bundle = ROOT / "ml/artifacts/v20"
     registry = Registry(bundle / "runtime")
     meta = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))
     if meta != registry.meta:
@@ -190,7 +190,7 @@ async def run(db, path: Path, source="Latest consumed window"):
         ).all()
     if not rows or any(vector is None or event["schema_hash"] != SCHEMA_HASH for event, vector in rows):
         raise ValueError("Expected consumed events with matching scoring-time snapshots")
-    family = meta.get("release_v12", {}).get("primary", meta["champion_family"])
+    family = meta.get("release_v20", {}).get("primary", meta["champion_family"])
     arm = family + "-" + registry.uris["champion"].split("#")[1][:16]
     if any(event["model_version"] != arm for event, _ in rows):
         raise ValueError("Window requires a matching single-model baseline")
@@ -209,23 +209,22 @@ async def run(db, path: Path, source="Latest consumed window"):
 def replay():
     """Compare elapsed-time windows to a fixed, earlier validation reference."""
     from backend.app.ml.serving import Registry
-    from ml.src.evaluate_v1_2 import LOCK, REPLAY, RESULT, base, digest
+    from ml.src.evaluate_v2_0 import BUNDLE, LOCK, REPLAY, RESULT, base, digest
 
     evidence = json.loads(RESULT.read_text(encoding="utf-8"))
-    registry = Registry(base.BUNDLE / "runtime")
+    registry = Registry(BUNDLE / "runtime")
     replay_path = REPLAY
     if digest(LOCK) != evidence["lock_sha256"] or digest(replay_path) != evidence["replay_sha256"]:
         raise ValueError("Replay checksum mismatch")
-    if evidence["lock_sha256"] != registry.meta["release_v12"]["lock_sha256"] or evidence["holdout"]["ieee-cis"][
-        "activate_blend"
-    ] != (registry.ensemble is not None):
+    if evidence["lock_sha256"] != registry.meta["release_v20"]["lock_sha256"] or registry.ensemble is None:
         raise ValueError("Mismatched primary model")
-    current = load_reference(base.BUNDLE)
+    current = load_reference(BUNDLE)
     with np.load(replay_path, allow_pickle=False) as cached:
         ts, prob = cached["time"], cached["prob"]
     if len(ts) != len(current) or len(prob) != len(ts):
         raise ValueError("Unaligned replay")
-    x, _, _, time, _, val, _ = base.partition("ieee-cis", holdout=False)
+    from ml.src.graph_data import development
+    x, _, _, time, _, val, _ = development("ieee-cis")
     ref_idx = val[time[val] >= time[val[len(val) // 2]]]
     if time[ref_idx].max() + base.CONFIG["embargo_sec"]["ieee-cis"] > ts.min():
         raise ValueError("Replay overlaps reference")
@@ -239,17 +238,17 @@ def replay():
         result = compare(registry.meta, ref, current[indices], scores, prob[indices])
         result.update(window=i, start=int(ts[indices[0]]), end=int(ts[indices[-1]]))
         window_results.append(result)
-    base.save_json(base.DATA / "drift_v12.json", window_results)
+    base.save_json(base.DATA / "drift_v20.json", window_results)
     lines = [
-        "# IEEE-CIS chronological replay · Release v1.2",
+        "# IEEE-CIS chronological replay · Release v2.0",
         "",
-        f"Primary **{registry.meta['release_v12']['primary']}** · policy_version `1.1` · {registry.meta['promotion_status']} · non_gating_while_hold = false.",
+        f"Primary **{registry.meta['release_v20']['primary']}** · policy_version `1.1` · {registry.meta['promotion_status']} · non_gating_while_hold = {window_results[0]['non_gating_while_hold']}.",
         "",
         f"All {len(ts):,} held-out events, in four equal elapsed-time intervals. Tied timestamps stay together. Observed first and last seconds are shown. The fixed reference is the later Validation subwindow ({len(ref):,} rows). The gap before Holdout is {int(ts.min() - time[ref_idx].max()):,} s.",
         "",
         "The replay uses cached scores from the locked pass and manifest-verified USD feature vectors. Reference scores use the corresponding serving bundle. This is offline distribution monitoring. The internal live-stream test uses a separate report.",
         "",
-        f"Frozen 12-column schema `{SCHEMA_HASH}`. Float32 vs float64 amount identity on the full reference file gave PSI = {identity[0]:.1f}, KS p = {identity[1]:.1f}.",
+        f"Frozen 16-column schema `{SCHEMA_HASH}`. Float32 vs float64 amount identity on the full reference file gave PSI = {identity[0]:.1f}, KS p = {identity[1]:.1f}.",
         "",
         "| Window | Event seconds | Rows | Schema | Max missing delta (pp) | Max velocity KS | Max zero-rate delta (pp) | log1p(amount) PSI | Amount KS p | Score KS |",
         "|---|---|---:|---|---:|---:|---:|---:|---:|---:|",

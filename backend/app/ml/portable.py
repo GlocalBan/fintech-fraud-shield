@@ -1,9 +1,68 @@
 """Inference state for the pinned SHAP 0.54.1 extension and WAVE_03 isotonic calibrator."""
 
+import base64
 import math
+import zlib
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 import numpy as np
+
+
+@dataclass(frozen=True)
+class IntervalMap:
+    lower_keys: list[float]
+    lower_values: list[float]
+    upper_keys: list[float]
+    upper_values: list[float]
+
+    def __post_init__(self):
+        for keys, values in ((self.lower_keys, self.lower_values), (self.upper_keys, self.upper_values)):
+            if (
+                len(keys) + 1 != len(values)
+                or not all(map(math.isfinite, keys))
+                or keys != sorted(set(keys))
+                or values != sorted(values)
+                or not all(0 <= x <= 1 for x in values)
+            ):
+                raise ValueError("Invalid Venn-Abers lookup")
+
+    def dump(self):
+        # Preserve tie positions exactly. Encode IEEE-754 arrays instead of rounded JSON decimals.
+        def pack(values):
+            data = np.array(values, dtype="<f8").tobytes()
+            return base64.b64encode(zlib.compress(data, level=9)).decode("ascii")
+
+        return [pack(x) for x in (self.lower_keys, self.lower_values, self.upper_keys, self.upper_values)]
+
+    @classmethod
+    def load(cls, arrays):
+        return cls(
+            *(np.frombuffer(zlib.decompress(base64.b64decode(a, validate=True)), dtype="<f8").tolist() for a in arrays)
+        )
+
+    def interval(self, score):
+        if not math.isfinite(score):
+            raise ValueError("Nonfinite score")
+        lo = self.lower_values[bisect_right(self.lower_keys, score)]
+        hi = self.upper_values[bisect_left(self.upper_keys, score)]
+        if lo > hi:
+            raise ValueError("Crossed Venn-Abers bounds")
+        return lo, hi
+
+    def bounds(self, scores):
+        if np.shape(scores) == (1,):
+            lo, hi = self.interval(float(scores[0]))
+            return np.array([lo]), np.array([hi])
+        lo = np.asarray(self.lower_values)[np.searchsorted(self.lower_keys, scores, side="right")]
+        hi = np.asarray(self.upper_values)[np.searchsorted(self.upper_keys, scores, side="left")]
+        if np.any(lo > hi) or not np.isfinite(scores).all():
+            raise ValueError("Invalid Venn-Abers inputs")
+        return lo, hi
+
+
+def escalate(action, amount, width, delta):
+    return "REVIEW" if action == "APPROVE" and amount >= 500 and width > delta else action
 
 
 @dataclass

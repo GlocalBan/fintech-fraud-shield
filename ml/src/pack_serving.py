@@ -62,6 +62,26 @@ def prepare_v12(source):
     base.save_json(source / "metadata.json", meta)
 
 
+def tree_kernel(exp):
+    model = exp.model
+    state = TreeShap(
+        (
+            model.children_left,
+            model.children_right,
+            model.children_default,
+            model.features,
+            model.thresholds,
+            model.threshold_types,
+            model.values,
+            model.node_sample_weight,
+            model.max_depth,
+        ),
+        exp.data,
+        model.base_offset,
+    )
+    return state
+
+
 def pack():
     source = ROOT / "ml/artifacts"
     processed = ROOT / "ml/data/processed"
@@ -83,22 +103,7 @@ def pack():
         lean = portable_calibration(cal, native.meta["isotonic_max_slope"])
         calibrators[role] = lean
         exp = native.explainers[role]
-        model = exp.model
-        state = TreeShap(
-            (
-                model.children_left,
-                model.children_right,
-                model.children_default,
-                model.features,
-                model.thresholds,
-                model.threshold_types,
-                model.values,
-                model.node_sample_weight,
-                model.max_depth,
-            ),
-            exp.data,
-            model.base_offset,
-        )
+        state = tree_kernel(exp)
         np.testing.assert_allclose(state.shap_values(rows[:16]), exp.shap_values(rows[:16]), atol=1e-7, rtol=0)
         explainers[role] = state
     target = source / "runtime"
@@ -134,3 +139,96 @@ def pack():
 
 if __name__ == "__main__":
     pack()
+
+
+def pack_v20(expected, selection, trees):
+    """Stage the selected candidate separately from the v1.2 production bundle."""
+    from time import perf_counter_ns
+
+    from ml.src.evaluate_v2_0 import BUNDLE, ENCODERS, WORK, base, graph, windows
+    from ml.src.train_benchmark import feature_order
+    from shared.feature_spec import SCHEMA_HASH
+
+    data = "ieee-cis"
+    runtime = BUNDLE / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    x, _, _, _, train, val, _, _ = windows(data)
+    rows = x[val[:1000]]
+    chosen = selection["chosen"]
+    weights = chosen["weights"]
+    thresholds = {
+        k: dict(zip(("threshold_review", "threshold_block"), v["thresholds"], strict=True))
+        for family, v in joblib.load(base.LOCK)[1][data].items()
+        if (k := base.ROLES.get(family))
+    }
+    config = {
+        "weights": weights,
+        "maps": selection["maps"],
+        "ivap": selection["ivap"],
+        "method": chosen["method"],
+        "delta": chosen["delta"],
+        "lock_sha256": expected,
+        "background": selection["background"],
+        "graphs": {k: k + ".onnx#" + h for k, h in selection["graphs"].items() if k != "tabresnet" or weights[2]},
+        "checks": {"schema": True, "validation_selection": True},
+    }
+    meta = dict(
+        schema_hash=SCHEMA_HASH,
+        feature_order=feature_order(),
+        calibration_stage="post_onnx",
+        thresholds=thresholds,
+        **thresholds["champion"],
+        category_maps=json.loads(ENCODERS.read_text(encoding="utf-8")),
+        imputation_defaults={"ProductCD": -1, "P_emaildomain": -1, "addr1": -1},
+        onnx_input_name="features",
+        onnx_output_name="probabilities",
+        policy_version="1.1",
+        promotion_status="HOLD_MODEL_PROMOTION",
+        champion_family="LightGBM",
+        challenger_family="XGBoost",
+        champion_arm="LightGBM",
+        challenger_arm="XGBoost",
+        calibrators={k: v["cal"].name for k, v in trees.items()},
+        blend_v20=config,
+        release_v20={
+            "primary": chosen["architecture"],
+            "lock_sha256": expected,
+            "name": chosen["name"],
+            "gpu": selection["gpu"],
+        },
+    )
+    explainers = {}
+    lean = {}
+    for family, k in base.ROLES.items():
+        entry = trees[k]
+        joblib.dump((entry["model"], entry["cal"]), WORK / f"{family}.joblib")
+        explainer = shap.TreeExplainer(entry["model"], data=x[train[:8]], feature_perturbation="interventional")
+        explainers[k] = tree_kernel(explainer)
+        lean[k] = portable_calibration(entry["cal"])
+        np.testing.assert_allclose(
+            explainers[k].shap_values(rows[:32]), explainer.shap_values(rows[:32]), atol=1e-7, rtol=0
+        )
+        if k == "champion":
+            joblib.dump(explainer, BUNDLE / "shap_explainer.joblib", compress=3)
+    for directory in (BUNDLE, runtime):
+        base.save_json(directory / "metadata.json", meta)
+        for k in config["graphs"]:
+            shutil.copyfile(graph(data, k), directory / f"{k}.onnx")
+    joblib.dump({k: v["cal"] for k, v in trees.items()}, BUNDLE / "calibrator.joblib")
+    joblib.dump(lean, runtime / "calibrator.joblib")
+    joblib.dump(explainers, runtime / "shap_explainer.joblib", compress=3)
+    source, packed = Registry(BUNDLE), Registry(runtime)
+    np.testing.assert_allclose(source.primary_scores(rows), packed.primary_scores(rows), rtol=0, atol=1e-10)
+    times = []
+    err = 0.0
+    for row in rows[:100]:
+        v = row[None, :]
+        target = source.contributions("champion", v)
+        start = perf_counter_ns()
+        values = packed.contributions("champion", v)
+        times.append((perf_counter_ns() - start) / 1e6)
+        err = max(err, float(np.abs(target - values).max()))
+    if err >= 1e-5:
+        raise ValueError("Attribution parity failed")
+    print("Validation attribution max_abs_diff", err, "p95", np.percentile(times, 95), flush=True)
+    return {"attribution_error": err, "attribution_p95_ms": float(np.percentile(times, 95))}

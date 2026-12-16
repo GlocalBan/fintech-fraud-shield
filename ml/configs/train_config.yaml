@@ -1,4 +1,4 @@
-schema_hash: fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
+schema_hash: 0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140
 MODEL_FEATURE_ORDER:
   - TransactionAmt
   - ProductCD
@@ -12,6 +12,10 @@ MODEL_FEATURE_ORDER:
   - device_tx_count_1h
   - device_tx_count_24h
   - device_distinct_cards_24h
+  - distinct_devices_per_card_7d
+  - distinct_cards_per_email_24h
+  - distinct_cards_per_device_1h
+  - distinct_email_keys_per_card_7d
 embargo_sec:
   ieee-cis: 259200
   ulb: 3600

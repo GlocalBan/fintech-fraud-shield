@@ -7,7 +7,7 @@ from pandera.errors import SchemaErrors
 from ml.src.data_validation import validate_features
 from ml.src.eda_temporal_audit import audit_dataset
 
-SCHEMA_HASH = "fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07"
+SCHEMA_HASH = "0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140"
 
 
 @pytest.fixture
@@ -27,6 +27,10 @@ def vector():
                 "device_tx_count_1h": 0,
                 "device_tx_count_24h": 0,
                 "device_distinct_cards_24h": 0,
+                "distinct_devices_per_card_7d": 0,
+                "distinct_cards_per_email_24h": 0,
+                "distinct_cards_per_device_1h": 0,
+                "distinct_email_keys_per_card_7d": 0,
             }
         ]
     )

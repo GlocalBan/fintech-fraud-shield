@@ -8,7 +8,7 @@ import joblib  # type: ignore[import-untyped]
 import numpy as np
 import onnxruntime as ort  # type: ignore[import-untyped]
 
-from backend.app.ml.portable import NeuralPath, calibrated, load_map
+from backend.app.ml.portable import IntervalMap, NeuralPath, calibrated, load_map
 from shared.feature_spec import SCHEMA_HASH, load_feature_spec
 
 ROLES = ("champion", "challenger")
@@ -40,6 +40,36 @@ def ensemble_scores(sessions, rows, weights, maps, *, neural_rows=None, amount=N
     if not np.all((result >= 0) & (result <= 1 + 1e-12)):
         raise ValueError("Invalid calibration")
     return np.minimum(result, 1.0)
+
+
+def prediction(nets, rows, weights, maps, intervals, use_va, neural_rows=None, decimals=None):
+    """Read each active graph once. IVAP is fitted on uncalibrated mixture scores."""
+    raw_mix = np.zeros(len(rows))
+    point = np.zeros(len(rows))
+    for key, w in zip(BRANCHES, weights, strict=True):
+        if not w:
+            continue
+        neural = key == "tabresnet"
+        matrix = neural_rows if neural and neural_rows is not None else rows
+        output = nets[key].run(None, {"features": matrix})[0][:, 0 if neural else 1].astype(float)
+        raw = np.exp(-np.logaddexp(0.0, -output)) if neural else output
+        if not np.all((raw >= 0) & (raw <= 1)):
+            raise ValueError("Invalid base probability")
+        raw_mix += w * raw
+        if not use_va:
+            point += w * maps[key].predict(raw)
+    lo, hi = intervals.bounds(raw_mix if decimals is None else np.round(raw_mix, decimals))
+    p = hi / (1 - lo + hi) if use_va else np.minimum(point, 1.0)
+    if not np.all((p >= 0) & (p <= 1)):
+        raise ValueError("Invalid mixture probability")
+    return p, lo, hi
+
+
+class Estimate(float):
+    """Numeric probability carrying the interval from this request only."""
+
+    lower: float
+    upper: float
 
 
 class SchemaMismatch(ValueError):
@@ -86,8 +116,9 @@ class Registry:
             self.uris[role] = f"{role}.onnx#{sha256(data).hexdigest()}"
         self.baseline_uri = self.uris["champion"]
         self.calibrators = joblib.load(directory / "calibrator.joblib")
-        self.ensemble = self.meta.get("blend_v12")
+        self.ensemble = self.meta.get("blend_v20")
         self.maps: dict = {}
+        self.intervals = None
         if self.ensemble is not None:
             config = self.ensemble
             weights = weights_of(config)
@@ -110,6 +141,12 @@ class Registry:
             if config["graphs"] != graphs or not config["checks"] or not all(config["checks"].values()):
                 raise ValueError("Invalid blend bundle")
             self.maps = {role: load_map(params) for role, params in config["maps"].items()}
+            if "ivap" in config:
+                self.intervals = IntervalMap.load(config["ivap"])
+                self.use_va = config["method"] == "Venn-Abers"
+                self.delta = config["delta"]
+                if not 0 <= self.delta <= 1:
+                    raise ValueError("Invalid escalation width")
             # Bind the serving identity to both graph digests and the calibration lock.
             key = sha256(json.dumps(config, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
             self.uris["champion"] = "metadata.json#" + key
@@ -155,7 +192,12 @@ class Registry:
             p.append(calibrated)
         return weight * p[0] + (1 - weight) * p[1]
 
+    def estimate(self, rows):
+        return prediction(self.sessions, rows, weights_of(self.ensemble), self.maps, self.intervals, self.use_va)
+
     def primary_scores(self, rows):
+        if self.intervals is not None:
+            return self.estimate(rows)[0]
         if self.ensemble is not None:
             return ensemble_scores(self.sessions, rows, weights_of(self.ensemble), self.maps)
         raw = self.sessions["champion"].run(None, {"features": rows})[0][:, 1].astype(float)
@@ -163,6 +205,11 @@ class Registry:
 
     def predict(self, role, row):
         if role == "champion" and self.ensemble is not None:
+            if self.intervals is not None:
+                p, lo, hi = self.estimate(row)
+                result = Estimate(p[0])
+                result.lower, result.upper = float(lo[0]), float(hi[0])
+                return result
             return float(self.primary_scores(row)[0])
         return self.single("champion" if role == "baseline" else role, row)
 

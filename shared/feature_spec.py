@@ -9,8 +9,14 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_HASH = "fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07"
+SCHEMA_HASH = "0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140"
 MICROS = 1_000_000
+EDGE_CAP = 500
+
+
+def email_key(domain: str | None, address: int | None) -> str:
+    clean = (domain or "").strip(" ")
+    return f"{clean.lower()}|{address}" if clean and clean.isascii() and address is not None else ""
 
 
 @dataclass(frozen=True)
@@ -20,6 +26,9 @@ class FeatureSpec:
     day: int
     week: int
     std_floor: float
+
+    def resolve(self, name: str) -> str:
+        return self.contract["x-aliases"].get(name, name)
 
     @property
     def model_columns(self) -> tuple[str, ...]:
@@ -39,11 +48,12 @@ def load_feature_spec(schema_hash: str = SCHEMA_HASH) -> FeatureSpec:
     windows = config["windows"]
     hour, day, week = (windows[key]["seconds"] for key in ("1h", "24h", "7d"))
     if (
-        config["window_bounds"] != velocity["window"]
+        contract["x-entity-graph"]["cap"] != EDGE_CAP
+        or config["window_bounds"] != velocity["window"]
         or config["time_basis"] != velocity["time_basis"]
-        or {k for k, window in windows.items() if window["scope"] == "model"} != {"1h", "24h"}
+        or {k for k, window in windows.items() if window["scope"] == "model"} != {"1h", "24h", "7d"}
         or (hour, day, week) != (3600, 86400, 604800)
-        or {hour, day} != {feature["window_seconds"] for feature in velocity["features"]}
+        or {hour, day, week} != {feature["window_seconds"] for feature in velocity["features"]}
         or any(config["cold_start"][key] != velocity[key] for key in ("empty_value", "missing_entity_value"))
         or config["history"]["stddev"] != "population"
         or config["history"]["std_floor_usd"] != 1e-9

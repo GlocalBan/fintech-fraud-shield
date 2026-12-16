@@ -7,14 +7,28 @@ from shared.decision_policy import SPEC
 from shared.feature_spec import ROOT
 
 
+def validate_pool_budget(uvicorn_workers: int, db_pool_size: int, db_max_overflow: int) -> int:
+    capacity = uvicorn_workers * (db_pool_size + db_max_overflow)
+    if (
+        not all(type(x) is int for x in (uvicorn_workers, db_pool_size, db_max_overflow))
+        or uvicorn_workers < 1
+        or db_pool_size < 1
+        or db_max_overflow < 0
+        or capacity > 80
+    ):
+        raise ValueError("Reserve PostgreSQL connections for workers and operators")
+    return capacity
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="FRAUD_", populate_by_name=True)
 
     require_admin_token: bool = False
     admin_token: SecretStr | None = None
     database_url: SecretStr | None = None
-    db_pool_size: int = Field(default=20, gt=0)
-    db_max_overflow: int = Field(default=20, ge=0)
+    uvicorn_workers: int = Field(default=3, gt=0)
+    db_pool_size: int = Field(default=12, gt=0)
+    db_max_overflow: int = Field(default=12, ge=0)
     queue_controller_enabled: bool = True
     queue_target_review_rate: float = Field(default=SPEC["guardrails"]["max_review_rate_holdout"], ge=0, le=1)
     queue_lambda_step: float = Field(default=0.25, gt=0, allow_inf_nan=False)
@@ -25,15 +39,15 @@ class Settings(BaseSettings):
     failure_threshold: int = Field(default=5, gt=0)
     recovery_timeout_sec: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
-    model_artifacts_dir: Path = Field(default=ROOT / "ml/artifacts", validation_alias="MODEL_ARTIFACTS_DIR")
+    model_artifacts_dir: Path = Field(default=ROOT / "ml/artifacts/v20", validation_alias="MODEL_ARTIFACTS_DIR")
 
     @model_validator(mode="after")
     def pool_budget(self):
-        if self.db_pool_size + self.db_max_overflow >= 100:
-            raise ValueError("Reserve PostgreSQL connections for workers and operators")
+        validate_pool_budget(self.uvicorn_workers, self.db_pool_size, self.db_max_overflow)
         return self
 
     def validate_release(self) -> None:
+        validate_pool_budget(self.uvicorn_workers, self.db_pool_size, self.db_max_overflow)
         if not self.require_admin_token:
             return
         token = self.admin_token.get_secret_value() if self.admin_token else ""

@@ -86,8 +86,9 @@ def partition(dataset, *, holdout):
     return x, y, amounts, ts, train, val, cards
 
 
-def assess(y, p, a):
-    actions, _ = evaluate_batch(p, a)
+def assess(y, p, a, *, actions=None):
+    if actions is None:
+        actions, _ = evaluate_batch(p, a)
     # Realized label-conditional costs, not self-reported expected risk.
     _, outcomes = evaluate_batch(y, a)
     losses = np.choose(np.select([actions == "BLOCK", actions == "REVIEW"], [2, 1], default=0), outcomes.T)

@@ -11,6 +11,6 @@ backend/**/*.pyc
 !contracts/decision-policy.json
 !contracts/state-machines/*.json
 !ml/configs/features.yaml
-!ml/artifacts/runtime/*.onnx
-!ml/artifacts/runtime/*.joblib
-!ml/artifacts/runtime/metadata.json
+!ml/artifacts/v20/runtime/*.onnx
+!ml/artifacts/v20/runtime/*.joblib
+!ml/artifacts/v20/runtime/metadata.json

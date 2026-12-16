@@ -21,7 +21,7 @@ live = scoring.live
 
 def test_pool_settings(monkeypatch):
     cfg = Settings()
-    assert (cfg.db_pool_size, cfg.db_max_overflow) == (20, 20)
+    assert (cfg.db_pool_size, cfg.db_max_overflow) == (12, 12)
     assert (cfg.redis_connect_timeout_ms, cfg.redis_op_timeout_ms) == (25, 50)
     assert (cfg.failure_threshold, cfg.recovery_timeout_sec) == (5, 5.0)
     monkeypatch.setenv("FRAUD_DB_POOL_SIZE", "13")
@@ -35,7 +35,7 @@ def test_pool_settings(monkeypatch):
 async def test_burst(live, monkeypatch):
     client, state = live
     pool = state.db.engine.pool
-    assert pool.size() == 20 and pool._max_overflow == 20
+    assert pool.size() == 12 and pool._max_overflow == 12
     assert state.redis.connection_pool.max_connections >= 64
     breaker = state.store.breaker
     assert (breaker.timeout, breaker.threshold, breaker.recovery) == (0.05, 5, 5.0)
@@ -78,8 +78,8 @@ async def upgrade(stack, tmp_path):
     old = tmp_path / "rc1"
     shutil.copytree(src, old)
     meta = json.loads((src / "metadata.json").read_text(encoding="utf-8"))
-    meta.pop("blend_v12", None)
-    meta.pop("release_v12", None)
+    meta.pop("blend_v20", None)
+    meta.pop("release_v20", None)
     (old / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
     db = Database(stack.database_url.get_secret_value())
     try:
@@ -142,4 +142,4 @@ async def test_rollback_restart(upgrade):
         assert (version, "CHAMPION", baseline.artifact_uri) in reverted
         result = (await scoring.post(client, "rollback-rc1")).json()
         assert result["model_version"] == version
-        assert result["calibrated_prob"] == pytest.approx(0.016230132079695547, abs=1e-7)
+        assert result["calibrated_prob"] == pytest.approx(0.016520844882797335, abs=1e-7)

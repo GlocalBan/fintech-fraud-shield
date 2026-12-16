@@ -69,9 +69,9 @@ def _export_check(tmp_path):
 def test_composite(weights):
     from backend.app.ml.serving import Registry
 
-    reg = Registry(ROOT / "ml/artifacts/runtime")
+    reg = Registry(ROOT / "ml/artifacts/v20/runtime")
     reg.ensemble = {"weights": weights}
-    row = np.arange(12, dtype=np.float32)[None, :]
+    row = np.arange(16, dtype=np.float32)[None, :]
     terms = [np.roll(row, i, axis=1) for i in range(3)]
     reg.explainers = {k: Mock() for k in ("champion", "challenger", "tabresnet")}
     for exp, term in zip(reg.explainers.values(), terms, strict=True):

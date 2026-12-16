@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### PR-12 · WAVE_10 · v2.0.0 · Entity history and multi-worker serving
+
+- Extend the feature vector to 16 columns and reject v1 bundles. Use bounded transaction edges, exact distinct counts and committed aggregates at saturation. Preserve policy v1.1, OpenAPI and the six migrations.
+- Compare monotone trees, CUDA TabResNet and Venn-ABERS against the frozen references. Both datasets selected 1D calibration. Keep v1.2.0 in production. IEEE-CIS loss increased by USD 1,431.046 despite higher CP@100. See the [model card](docs/04-ml-reports/model-card.md) and [drift replay](docs/04-ml-reports/drift-report.md).
+- Run three Uvicorn workers within a 72-connection budget and aggregate Prometheus metrics via tmpfs. Pin FastAPI 0.141.1 to keep OpenTelemetry outside the backend. Both sequential paths passed all 18 checks. At 50 clients the pool stayed below capacity and throughput fell to 63.011 RPS. See the [benchmark](docs/03-performance/latency-benchmark-report.md).
+- Treat the new bundle as an evaluation candidate. Follow [ADR-006](docs/02-architecture/adr/ADR-006-v2-entity-graph-venn-abers-multiworker.md) for schema compatibility and rollback.
+
 ### PR-11 · WAVE_09 · v1.3.0 · Closed-loop MLOps
 
 - Add queue pressure to REVIEW cost on the existing Redis read and projection calls. Persist the price and effective cost through Alembic `0006` and publish both in event metadata. OPEN falls back to the v1.1 base cost.

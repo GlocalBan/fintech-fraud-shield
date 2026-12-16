@@ -96,7 +96,7 @@ def scoring_stack(compose_stack):
         yield Settings(
             database_url=url.render_as_string(hide_password=False),
             redis_url=f"redis://127.0.0.1:{ports['redis']}/0",
-            model_artifacts_dir=ROOT / "ml/artifacts/runtime",
+            model_artifacts_dir=ROOT / "ml/artifacts/v20/runtime",
         )
 
 
@@ -470,7 +470,7 @@ async def test_model_lifecycle(live):
     assert (await client.post(url)).status_code == 409
     current = check(await post(client, "after"), "post", "/v1/scoring", 200)
     assert current["model_version"] == candidate["model_version"]
-    assert current["calibrated_prob"] == pytest.approx(0.012187127831527006, abs=1e-7)
+    assert current["calibrated_prob"] == pytest.approx(0.01088451429076442, abs=1e-7)
     replacement = r.json()["challenger"]["model_version"]
     restored = await client.post("/v1/models/" + replacement + "/rollback")
     assert restored.status_code == 200 and restored.json()["champion"]["model_version"] == replacement

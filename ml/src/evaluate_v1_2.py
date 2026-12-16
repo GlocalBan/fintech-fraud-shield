@@ -150,7 +150,7 @@ def sessions(dataset):
 
 
 def nn_input(x, columns):
-    if x.shape[1] == 12:
+    if x.shape[1] in (12,16):
         return x
     return np.ascontiguousarray(x[:, [28 if k == "Amount" else int(k[1:]) - 1 for k in columns]])
 

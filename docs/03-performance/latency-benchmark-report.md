@@ -1,4 +1,48 @@
-# WAVE_07.5 · PR-09.1 · Local latency and resilience
+# WAVE_10 · PR-12 · Release v2.0.0
+
+## Disk WAL on the same host
+
+Three workers avoided the 40-connection ceiling of the older release. Throughput fell at every concurrency level. At 50 clients, p95 rose from 850.783 ms to 991.038 ms. This comparison changes both the server and the workload it performs, including graph history and entity locks. It cannot isolate the effect of adding processes.
+
+Both runs used the same 20 warmups and 150 measurements per level. PostgreSQL reported max_connections 100, PGDATA on a volume, pg_wal on ext2/ext3, fsync on and synchronous_commit on. Each level started with the breaker closed. Peak connections are sampled. Latencies are client milliseconds.
+
+| Clients | Release / workers | RPS | p50 | p95 | p99 | Errors | Degraded | DB peak / limit | Reached |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | v1.2 / 1 | 52.448 | 18.611 | 23.836 | 28.155 | 0% | 0/150 | 2/40 | No |
+| 1 | v2.0 / 3 | 45.326 | 20.959 | 29.941 | 33.946 | 0% | 0/150 | 5/72 | No |
+| 10 | v1.2 / 1 | 80.476 | 120.546 | 156.286 | 168.494 | 0% | 0/150 | 11/40 | No |
+| 10 | v2.0 / 3 | 78.613 | 125.001 | 145.057 | 154.158 | 0% | 0/150 | 13/72 | No |
+| 25 | v1.2 / 1 | 93.985 | 265.700 | 332.255 | 382.533 | 0% | 0/150 | 26/40 | No |
+| 25 | v2.0 / 3 | 69.474 | 339.348 | 413.561 | 450.975 | 0% | 0/150 | 28/72 | No |
+| 50 | v1.2 / 1 | 84.377 | 537.848 | 850.783 | 1004.242 | 0% | 0/150 | 40/40 | Yes |
+| 50 | v2.0 / 3 | 63.011 | 676.284 | 991.038 | 997.265 | 0% | 0/150 | 53/72 | No |
+
+The baseline rerun used the archived v1.2.0 source, its 60/40 blend and a separate image tag. It exited 1 because the connection limit was reached at 50. The v2 run exited 0. Each run produced 680 unique transactions, zero duplicate IDs or keys and exactly 680 outbox records, projections and shadow scores. This measures projection and shadow completion only. The clients share a domain and region. Measure advisory lock wait time under both dispersed and concentrated keys before changing the pool or relaxing serialization.
+
+## Sequential SLA and recovery
+
+Each cell is p95 in ms for 100 measured calls after 10 warmups. The 40 ms limit applies to each cell independently. All 18 passed.
+
+| Path | Run | APPROVE | REVIEW | BLOCK |
+|---|---:|---:|---:|---:|
+| Release HTTP | 1 | 26.507 | 25.227 | 23.948 |
+| Release HTTP | 2 | 25.973 | 22.148 | 25.088 |
+| Release HTTP | 3 | 21.864 | 26.110 | 20.686 |
+| Host ASGI | 1 | 38.139 | 33.857 | 36.408 |
+| Host ASGI | 2 | 37.165 | 37.908 | 33.763 |
+| Host ASGI | 3 | 36.748 | 36.523 | 35.236 |
+
+Before the outage, the HTTP stack recorded 990 outbox rows, projections and shadow scores. A scrape of `GET /metrics` returned HTTP 200 and combined three processes. Requests, duration observations and interval widths each totaled 990. The disk run independently matched 680 for each metric. Stopping Redis produced four HTTP 200 REVIEW results at USD 250 with the degraded header set and zero HTTP 500s. Restarting Redis restored HTTP 200 with the header cleared. Each project left zero containers, volumes or networks.
+
+Run the [benchmark](../../scripts/benchmark_latency.py) after building the backend with the [current bundle](../../README.md).
+
+```powershell
+python scripts/benchmark_latency.py --mode container-disk-load --concurrency 1,10,25,50 --requests-per-level 150 --warmup 20
+python scripts/benchmark_latency.py --mode container --samples 100 --runs 3 --warmup 10 --threshold-ms 40 --outage-drill
+python scripts/benchmark_latency.py --mode asgi --samples 100 --runs 3 --warmup 10 --threshold-ms 40
+```
+
+## Historical WAVE_07.5 · PR-09.1 · Local latency and resilience
 
 The full-velocity disk run passed at all three concurrency levels. Sequential runs passed the 40 ms gate. At 25 concurrent clients, p95 was 316.420 ms. The sequential threshold does not describe concurrent latency.
 

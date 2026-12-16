@@ -4,20 +4,21 @@ local tx, card, device = ARGV[1], ARGV[2], ARGV[3]
 local now, current = tonumber(ARGV[4]), tonumber(ARGV[5])
 local hour, day, week = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8])
 local floor_usd, read_only = tonumber(ARGV[9]), ARGV[10] == '1'
--- KEYS[4] is present for a scoring probe or the projection of a committed
+-- KEYS[5] is present for a scoring probe or the projection of a committed
 -- action. History-only backfill has no queue side effects.
 local price, ewma, target, step, cap
-if KEYS[4] then
-    target, step, cap = tonumber(ARGV[11]), tonumber(ARGV[12]), tonumber(ARGV[13])
-    local state = redis.call('HMGET', KEYS[4], 'lambda', 'ewma')
+if KEYS[5] then
+    target, step, cap = tonumber(ARGV[13]), tonumber(ARGV[14]), tonumber(ARGV[15])
+    local state = redis.call('HMGET', KEYS[5], 'lambda', 'ewma')
     price = math.min(cap, math.max(0, tonumber(state[1]) or 0))
     ewma = tonumber(state[2]) or 0
 end
 local function reply(snapshot)
-    if KEYS[4] and read_only then snapshot[11] = string.format('%.17g', price) end
+    if KEYS[5] and read_only then snapshot[17] = string.format('%.17g', price) end
     return snapshot
 end
-local fingerprint = table.concat({card, device, ARGV[4], ARGV[5]}, '|')
+local mail, edge_limit = ARGV[11], tonumber(ARGV[12])
+local fingerprint = table.concat({card, device, ARGV[4], ARGV[5], mail}, '|')
 local receipt = redis.call('GET', KEYS[3])
 if receipt then
     -- A later event may already have pruned the original inclusive lower bound.
@@ -34,8 +35,17 @@ local lower = string.format('%.0f', now - week)
 local rows = redis.call('ZRANGEBYSCORE', KEYS[1], lower, upper, 'WITHSCORES')
 local n, total = #rows / 2, 0
 local count_h, count_d, sum_h, sum_d = 0, 0, 0, 0
+local devices, emails, device_count, mail_count = {}, {}, 0, 0
+local function add(seen, value)
+    if not value or value == '' or seen[value] then return 0 end
+    seen[value] = true
+    return 1
+end
 local elapsed = -1
 for i = 1, #rows, 2 do
+    local prior_device, prior_mail = string.match(rows[i], '^[^|]+|([^|]*)|([^|]*)|')
+    device_count = device_count + add(devices, prior_device)
+    mail_count = mail_count + add(emails, prior_mail)
     local cents = tonumber(string.match(rows[i], '|(%d+)$'))
     rows[i] = cents
     total = total + cents
@@ -65,40 +75,55 @@ if n >= 2 then
     end
 end
 
-local device_h, device_d, distinct = 0, 0, 0
+-- Keep one edge per transaction. Overwriting the last score for each member
+-- would erase an earlier visit when a sibling shares the probe timestamp.
+local day_start = string.format('%.0f', now - day)
+local device_h, device_d, distinct, distinct_h = 0, 0, 0, 0
+local mail_cards, mail_visits = 0, 0
+if mail ~= '' then
+    local visits = redis.call('ZRANGEBYSCORE', KEYS[4], day_start, upper)
+    mail_visits = #visits
+    local seen = {}
+    for _, edge in ipairs(visits) do
+        mail_cards = mail_cards + add(seen, string.match(edge, '|(.+)$'))
+    end
+end
 if device ~= '' then
     local visits = redis.call('ZRANGEBYSCORE', KEYS[2], string.format('%.0f', now - day), upper, 'WITHSCORES')
     device_d = #visits / 2
-    local cards = {}
+    local cards, recent = {}, {}
     for i = 1, #visits, 2 do
         local uid = string.match(visits[i], '|(.+)$')
-        if not cards[uid] then
-            cards[uid] = true
-            distinct = distinct + 1
+        distinct = distinct + add(cards, uid)
+        if tonumber(visits[i + 1]) >= now - hour then
+            device_h = device_h + 1
+            distinct_h = distinct_h + add(recent, uid)
         end
-        if tonumber(visits[i + 1]) >= now - hour then device_h = device_h + 1 end
     end
 end
 
 -- Redis converts Lua numeric replies to integers. Preserve fractional results explicitly.
 local result = {count_h, count_d, sum_h, sum_d, device_h, device_d, distinct,
-        string.format('%.17g', mean), string.format('%.17g', z), string.format('%.17g', elapsed)}
+        device_count, mail_cards, distinct_h, mail_count,
+        string.format('%.17g', mean), string.format('%.17g', z), string.format('%.17g', elapsed), n, mail_visits}
 
 if not read_only then
     -- Expire idle entities one second beyond the inclusive retention boundary.
     local ttl = week / 1000000 + 1
-    local function ingest(key, payload)
-        redis.call('ZREMRANGEBYSCORE', key, '-inf', '(' .. lower)
+    local function ingest(key, payload, start)
+        redis.call('ZREMRANGEBYSCORE', key, '-inf', '(' .. start)
         redis.call('ZADD', key, 'NX', ARGV[4], tx .. '|' .. payload)
+        redis.call('ZREMRANGEBYRANK', key, 0, -edge_limit - 1)
         redis.call('EXPIRE', key, ttl)
     end
-    ingest(KEYS[1], ARGV[5])
-    if device ~= '' then ingest(KEYS[2], card) end
-    if KEYS[4] then
+    ingest(KEYS[1], device .. '|' .. mail .. '|' .. ARGV[5], lower)
+    if device ~= '' then ingest(KEYS[2], card, day_start) end
+    if mail ~= '' then ingest(KEYS[4], card, day_start) end
+    if KEYS[5] then
         -- Lua runs atomically. Use the latest price at projection, never the stale read snapshot.
-        ewma = 0.9 * ewma + 0.1 * tonumber(ARGV[14])
+        ewma = 0.9 * ewma + 0.1 * tonumber(ARGV[16])
         local next_price = math.min(cap, math.max(0, price + step * (ewma - target)))
-        redis.call('HSET', KEYS[4], 'ewma', string.format('%.17g', ewma),
+        redis.call('HSET', KEYS[5], 'ewma', string.format('%.17g', ewma),
                    'lambda', string.format('%.17g', next_price))
     end
     redis.call('SET', KEYS[3], cmsgpack.pack({fingerprint, result}), 'EX', ttl)

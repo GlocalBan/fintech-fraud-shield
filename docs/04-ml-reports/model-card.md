@@ -1,4 +1,88 @@
-# Fraud scoring model card · WAVE_09 / PR-11
+# Fraud scoring model card · WAVE_10 / PR-12
+
+## v2.0.0 · Keep the incumbent
+
+On IEEE-CIS, LightGBM-1D improved card precision and high-dollar calibration but increased realized v1.1 loss by USD 1,431.046 against DualONNX-1D. All seven component checks passed. The loss comparison and sequential evidence prevent promotion. Use the isolated v2 bundle for evaluation. The v1.2.0 Champion remains the deployment recommendation.
+
+## Selection and calibration
+
+Selection SHA-256 `4594caf4e2658d9025a82458560e58beca65ea6d3ec92f695217be4428c604e2` was written before the single scoring pass. The lock binds the selected configurations, policy, schema, encoders, tree weights, development Parquet, ONNX files and GPU evidence. No resampling or re-ranking of candidates on Holdout. These cohorts have appeared in earlier releases. This comparison needs independent forward validation.
+
+IEEE-CIS uses 16 columns. Card and device counts, device fanout and the four new graph counts received +1 in the constrained arms. All other signs were zero. Late Validation loss increased from 111,384.068 to 113,004.616 USD for LightGBM and from 113,520.970 to 114,330.312 USD for XGBoost. Both unrestricted fits continued. ULB has 29 tree inputs and a separate 12-column neural view. PCA directions remain unconstrained. Limiting ULB LightGBM leaf updates to 3 before shrinkage prevented float32 cancellation in extreme leaves.
+
+IVAP pools adjacent violators on either side of a hypothetical observation, using distinct tie conventions for each hypothetical label. The lookup retains float64 thresholds and levels. ULB uses a fixed three-decimal input grid to bound its serialized size. Candidate selection minimizes loss subject to the upper REVIEW and BLOCK limits, breaking ties by distance from unit high-dollar bias and then PR-AUC. Fit calibration on early Validation, compare on late Validation after an embargo, and refit the selected mapping on Validation. The same development period informs neural early stopping and calibration. Temporal drift and model selection limit exchangeability assumptions. See [Vovk and Petej](https://arxiv.org/abs/1211.0025).
+
+### ieee-cis
+
+Train 403,214 rows, Validation 80,760. Early end 11,328,233 s, late start 11,587,434 s, late end 12,892,631 s, Holdout start 13,151,880 s. NVIDIA GeForce RTX 4070 Laptop GPU on cuda:0 trained 28 epochs in 9.811 s. Opset 17 graph 146,317 bytes. Maximum absolute logit error 2.62e-06 over 1,000 rows.
+
+| Validation finalist | LGB / XGB / NN | Loss USD | Bias ≥ 500 | REVIEW % | δ | High-dollar loss before → after |
+|---|---|---:|---:|---:|---:|---:|
+| LightGBM-1D | 100 / 0 / 0 | 110,848.830 | 0.805936 | 17.499 | — | 19,476.900 → 19,476.900 |
+| DualONNX-Venn-Abers | 80 / 20 / 0 | 110,905.526 | 0.734366 | 17.095 | 0.0 | 20,466.100 → 19,802.700 |
+| DualONNX-1D | 90 / 10 / 0 | 111,108.446 | 0.806697 | 17.585 | — | 19,556.900 → 19,556.900 |
+| LightGBM-Venn-Abers | 100 / 0 / 0 | 111,386.926 | 0.743360 | 17.093 | 0.0 | 19,827.900 → 19,638.700 |
+| TriONNX-Venn-Abers | 60 / 20 / 20 | 111,493.130 | 0.742981 | 16.885 | 1.0 | 19,967.100 → 19,967.100 |
+| TriONNX-1D | 60 / 20 / 20 | 112,162.590 | 0.820759 | 17.429 | — | 20,108.100 → 20,108.100 |
+
+Locked **LightGBM-1D**. Holdout contains 3,083 positives in 88,581 rows. Both winners use 1D estimates. Intervals are diagnostic and the escalation count is 0. The point prediction can lie outside the separate IVAP interval. The v1.2 comparator is DualONNX-1D on IEEE-CIS and the retained rc1 research reference on ULB. Rank Logistic and ULB rc1 by raw score for continuity. Top 100 uses card proxies on IEEE-CIS and transactions on ULB. PR-AUC confidence intervals use 1,000 paired row bootstrap resamples.
+
+| Holdout | PR-AUC [95% CI] | Top 100 | Loss USD | A / R / B % | ECE | Brier |
+|---|---|---:|---:|---|---:|---:|
+| Always-Approve | 0.034804 [0.033517, 0.035978] | 7% | 469,609.220 | 100.000 / 0.000 / 0.000 | 0.034804 | 0.034804 |
+| Logistic | 0.082349 [0.078323, 0.086597] | 36% | 279,862.016 | 81.014 / 18.049 / 0.937 | 0.005890 | 0.032873 |
+| v1.2 | 0.201642 [0.188655, 0.216031] | 76% | 242,039.768 | 80.490 / 18.801 / 0.709 | 0.004580 | 0.030527 |
+| v2.0 | 0.207288 [0.192396, 0.222052] | 79% | 243,470.814 | 80.667 / 18.540 / 0.792 | 0.005095 | 0.030647 |
+
+| Bias ratio / loss USD | < 25 | [25, 100) | [100, 500) | ≥ 500 |
+|---|---:|---:|---:|---:|
+| Always-Approve | 0.000000 / 8,014.900 | 0.000000 / 69,836.270 | 0.000000 / 194,906.720 | 0.000000 / 196,851.330 |
+| Logistic | 0.979432 / 8,014.900 | 1.083550 / 65,049.910 | 1.184962 / 140,992.536 | 1.208925 / 65,804.670 |
+| v1.2 | 0.986944 / 7,682.692 | 1.054435 / 58,341.422 | 1.294664 / 124,736.000 | 0.795506 / 51,279.654 |
+| v2.0 | 1.004136 / 7,560.300 | 1.048603 / 58,729.062 | 1.336959 / 124,931.786 | 0.805398 / 52,249.666 |
+
+IVAP table 40,057 bytes. Mean width 0.00081209. Width p50 / p95 / p99 = 0.00031730 / 0.00217034 / 0.00919709. Maximum absolute ONNX probability error 2.89e-07. Single-row inference p95 0.390895 ms over 1,000 rows. Component checks 7/7. The paired mSPRT on 88,581 chronological pairs gave mean savings -0.016155 USD per order, p = 1.000000, lower bound -0.262478 USD and `KEEP_CHAMPION`.
+
+### ulb
+
+Train 191,583 rows, Validation 34,478. Early end 136,949 s, late start 140,550 s, late end 147,727 s, Holdout start 151,328 s. NVIDIA GeForce RTX 4070 Laptop GPU on cuda:0 trained 17 epochs in 2.650 s. Opset 17 graph 144,148 bytes. Maximum absolute logit error 5.72e-06 over 1,000 rows.
+
+| Validation finalist | LGB / XGB / NN | Loss USD | Bias ≥ 500 | REVIEW % | δ | High-dollar loss before → after |
+|---|---|---:|---:|---:|---:|---:|
+| DualONNX-1D | 60 / 40 / 0 | 15.470 | 0.800423 | 0.000 | — | 0.000 → 0.000 |
+| LightGBM-1D | 100 / 0 / 0 | 20.420 | 0.959197 | 0.000 | — | 0.000 → 0.000 |
+| TriONNX-1D | 60 / 20 / 20 | 20.470 | 0.888336 | 0.006 | — | 0.000 → 0.000 |
+| DualONNX-Venn-Abers | 60 / 40 / 0 | 277.420 | 1.162650 | 0.267 | 1.0 | 200.000 → 200.000 |
+| LightGBM-Venn-Abers | 100 / 0 / 0 | 278.200 | 1.124368 | 0.267 | 1.0 | 175.000 → 175.000 |
+| TriONNX-Venn-Abers | 40 / 40 / 20 | 361.320 | 1.178475 | 0.354 | 1.0 | 260.000 → 260.000 |
+
+Locked **DualONNX-1D**. Holdout contains 52 positives in 42,724 rows. Both winners use 1D estimates. Intervals are diagnostic and the escalation count is 0. The point prediction can lie outside the separate IVAP interval. The v1.2 comparator is DualONNX-1D on IEEE-CIS and the retained rc1 research reference on ULB. Rank Logistic and ULB rc1 by raw score for continuity. Top 100 uses card proxies on IEEE-CIS and transactions on ULB. PR-AUC confidence intervals use 1,000 paired row bootstrap resamples.
+
+| Holdout | PR-AUC [95% CI] | Top 100 | Loss USD | A / R / B % | ECE | Brier |
+|---|---|---:|---:|---|---:|---:|
+| Always-Approve | 0.001217 [0.000913, 0.001521] | 0% | 6,168.880 | 100.000 / 0.000 / 0.000 | 0.001217 | 0.001217 |
+| Logistic | 0.735514 [0.614584, 0.845678] | 40% | 4,136.326 | 99.618 / 0.323 / 0.059 | 0.000823 | 0.000973 |
+| v1.2 | 0.034286 [0.021487, 0.047473] | 7% | 4,806.584 | 99.583 / 0.396 / 0.021 | 0.000228 | 0.001177 |
+| v2.0 | 0.769196 [0.647496, 0.868056] | 41% | 2,558.930 | 99.906 / 0.049 / 0.044 | 0.000243 | 0.000420 |
+
+| Bias ratio / loss USD | < 25 | [25, 100) | [100, 500) | ≥ 500 |
+|---|---:|---:|---:|---:|
+| Always-Approve | 0.000000 / 91.790 | 0.000000 / 484.730 | 0.000000 / 2,356.140 | 0.000000 / 3,236.220 |
+| Logistic | 0.781127 / 91.790 | 0.611801 / 207.970 | 0.741589 / 1,215.276 | 1.436606 / 2,621.290 |
+| v1.2 | 0.704023 / 91.790 | 1.058236 / 484.730 | 0.900713 / 1,643.788 | 0.930895 / 2,586.276 |
+| v2.0 | 0.901625 / 85.050 | 0.948396 / 42.530 | 0.793397 / 595.060 | 0.698391 / 1,836.290 |
+
+IVAP table 925 bytes. Mean width 0.00030335. Width p50 / p95 / p99 = 0.00002949 / 0.00002949 / 0.00247525. Maximum absolute ONNX probability error 4.37e-07. Single-row inference p95 0.125305 ms over 1,000 rows. Component checks 6/7. The paired mSPRT on 42,724 chronological pairs gave mean savings 0.052609 USD per order, p = 1.000000, lower bound -0.796932 USD and `KEEP_CHAMPION`.
+
+For IEEE-CIS, the active attribution is LightGBM TreeSHAP with weight 1. Runtime and native contributions matched exactly on 100 Validation examples, p95 0.381025 ms. Multi-branch composition also has separate regression tests. ULB has no deployed explainer. The simulation uses λ = 0 without manual overrides. All sequential results are retrospective. Live governance still requires mature, immutable ordered pairs and an independent admin action.
+
+### Interpreting the gates
+
+The paired 95% CI for the PR-AUC gain over Logistic was [0.112460, 0.137453] on IEEE-CIS and [−0.004682, 0.091032] on ULB. This is the component that failed on ULB. ULB saved USD 2,247.654 against its rc1 reference, but high-amount bias moved farther from one. On IEEE-CIS, the USD 970.012 increase in the highest band accounts for most of the USD 1,431.046 total increase. Neither sequential lower bound exceeds zero. The code returns `KEEP_CHAMPION`, corresponding to insufficient evidence for promotion.
+
+The inference timings above are from the sealed scoring pass, including interval lookup. The earlier v1.2.0 report measured p95 0.097615 ms for IEEE-CIS DualONNX and 0.052305 ms for the ULB rc1 reference. Subsequent serving calls use scalar binary search for one row. The HTTP and ASGI measurements are in the [latency report](../03-performance/latency-benchmark-report.md).
+
+## Historical WAVE_09 / PR-11
 
 ## v1.3.0 · Closed-loop evaluation
 

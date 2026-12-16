@@ -29,6 +29,35 @@ def explain_top3(explainer, row, meta, decision):
     return [(meta["feature_order"][i], float(contributions[i])) for i in np.argsort(-np.abs(contributions))[:3]]
 
 
+def align_float_splits(graph, model):
+    """A LEQ threshold must round down on the float32 lattice, even for negative values."""
+    node = next(n for n in graph.graph.node if n.op_type == "TreeEnsembleClassifier")
+    attrs = {a.name: a for a in node.attribute}
+    indices = {
+        (t, k): i for i, (t, k) in enumerate(zip(attrs["nodes_treeids"].ints, attrs["nodes_nodeids"].ints, strict=True))
+    }
+    for tree in model.booster_.dump_model()["tree_info"]:
+        stack = [(0, tree["tree_structure"])]
+        while stack:
+            k, split = stack.pop()
+            if "split_index" not in split:
+                continue
+            i = indices[tree["tree_index"], k]
+            if (
+                attrs["nodes_modes"].strings[i] != b"BRANCH_LEQ"
+                or split["decision_type"] != "<="
+                or split["split_feature"] != attrs["nodes_featureids"].ints[i]
+            ):
+                raise ValueError("Unsupported LightGBM branch")
+            threshold = split["threshold"]
+            value = np.float32(threshold)
+            if float(value) > threshold:
+                value = np.nextafter(value, np.float32(-np.inf))
+            attrs["nodes_values"].floats[i] = float(value)
+            stack.append((attrs["nodes_truenodeids"].ints[i], split["left_child"]))
+            stack.append((attrs["nodes_falsenodeids"].ints[i], split["right_child"]))
+
+
 def convert(model, family, path, meta):
     # Metadata checks and attribution do not need the converter's sklearn operator registry.
     import onnxmltools  # type: ignore[import-untyped]
@@ -37,6 +66,7 @@ def convert(model, family, path, meta):
     inputs = [("features", FloatTensorType([None, len(meta["feature_order"])]))]
     if family == "LightGBM":
         graph = onnxmltools.convert_lightgbm(model, initial_types=inputs, zipmap=False, target_opset=15)
+        align_float_splits(graph, model)
     elif family == "XGBoost":
         # The XGBoost converter always emits tensors and has no ZipMap option.
         graph = onnxmltools.convert_xgboost(model, initial_types=inputs, target_opset=15)

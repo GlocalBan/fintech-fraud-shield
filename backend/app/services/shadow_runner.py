@@ -39,7 +39,7 @@ class ShadowRunner:
                     score = await asyncio.get_running_loop().run_in_executor(
                         self.pool, self.registry.predict, role, row
                     )
-                    audit = policy_audit(score, amount, rule, queue_lambda, guard)
+                    audit = policy_audit(score, amount, rule, queue_lambda, guard, self.registry)
                     prediction = (
                         insert(ShadowPrediction)
                         .values(transaction_id=tx_id, model_version=version, calibrated_prob=score)

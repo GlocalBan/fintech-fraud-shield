@@ -1,5 +1,6 @@
 import secrets
 from datetime import UTC
+from time import perf_counter
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -116,8 +117,14 @@ def bounded(request, name, default, maximum):
 @router.post("/scoring")
 async def scoring(body: ScoreRequest, request: Request, response: Response):
     # PostgreSQL JSONB reorders object keys. Emit identical bytes on first delivery and replay.
-    result, degraded = await scoring_service.score(ready(request), body, request.state.idempotency_key)
+    started = perf_counter()
+    state = ready(request)
+    result, degraded, audit = await scoring_service.score(state, body, request.state.idempotency_key)
+    state.scoring_metrics.record(result, degraded, audit, perf_counter() - started, state.store.breaker.state)
     response.headers["X-Fraud-Degraded-Mode"] = str(degraded).lower()
+    if "venn_abers_width" in audit:
+        for name, key in (("Uncertainty-Width", "width"), ("Venn-Abers-P0", "p0"), ("Venn-Abers-P1", "p1")):
+            response.headers["X-Fraud-" + name] = str(audit["venn_abers_" + key])
     return dict(sorted(result.items()))
 
 
@@ -169,8 +176,10 @@ async def promote(version: Opaque, event: Literal["promote", "rollback"], reques
         values = request.headers.getlist("X-Admin-Token")
         if not values:
             raise HTTPException(401)
-        if len(values) != 1 or not values[0] or not secrets.compare_digest(
-            values[0].encode("utf-8"), token.get_secret_value().encode("utf-8")
+        if (
+            len(values) != 1
+            or not values[0]
+            or not secrets.compare_digest(values[0].encode("utf-8"), token.get_secret_value().encode("utf-8"))
         ):
             raise HTTPException(403)
     state = ready(request)

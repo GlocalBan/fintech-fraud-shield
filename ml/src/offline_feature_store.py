@@ -34,9 +34,13 @@ def build_card_uid(card1: object, addr1: object) -> str:
     return f"card_{integer(card1)}_addr_{address}"
 
 
-def _window_query(spec: FeatureSpec) -> str:
+def _window_query(spec: FeatureSpec, columns: list[str]) -> str:
     # RANGE over integral microseconds excludes every peer at t, regardless of input order.
     hour, day, week = (seconds * MICROS for seconds in (spec.hour, spec.day, spec.week))
+    email = "NULL::VARCHAR"
+    if {"P_emaildomain", "addr1"} <= set(columns):
+        email = """CASE WHEN length(trim(P_emaildomain::VARCHAR)) = strlen(trim(P_emaildomain::VARCHAR))
+                    THEN lower(nullif(trim(P_emaildomain::VARCHAR), '')) || '|' || addr1::BIGINT::VARCHAR END"""
     return f"""
         WITH normalized AS (
             SELECT DISTINCT
@@ -47,6 +51,7 @@ def _window_query(spec: FeatureSpec) -> str:
                 CASE WHEN device_id IS NULL OR device_id::VARCHAR = '' THEN NULL
                      WHEN regexp_full_match(device_id::VARCHAR, '[A-Za-z0-9._-]{{1,128}}')
                      THEN device_id::VARCHAR ELSE error('invalid device_id') END AS device,
+                {email} AS mail,
                 CASE WHEN amount BETWEEN 0 AND 1000000 AND amount = try_cast(amount AS DECIMAL(9,2))
                      THEN (amount::DECIMAL(9,2) * 100)::BIGINT ELSE error('invalid USD amount') END AS cents,
                 CASE WHEN tx_ts BETWEEN 0 AND 9007199254 AND tx_ts = try_cast(tx_ts AS DECIMAL(22,6))
@@ -65,6 +70,10 @@ def _window_query(spec: FeatureSpec) -> str:
                 count(device) OVER device_hour AS device_tx_count_1h,
                 count(device) OVER device_day AS device_tx_count_24h,
                 count(DISTINCT card) FILTER (WHERE device IS NOT NULL) OVER device_day AS device_distinct_cards_24h,
+                count(DISTINCT device) OVER card_week AS distinct_devices_per_card_7d,
+                count(DISTINCT card) FILTER (WHERE mail IS NOT NULL) OVER email_day AS distinct_cards_per_email_24h,
+                count(DISTINCT card) FILTER (WHERE device IS NOT NULL) OVER device_hour AS distinct_cards_per_device_1h,
+                count(DISTINCT mail) OVER card_week AS distinct_email_keys_per_card_7d,
                 count(*) OVER card_week AS n,
                 sum(cents) OVER card_week AS total,
                 sum(cents * cents) OVER card_week AS squares,
@@ -75,6 +84,7 @@ def _window_query(spec: FeatureSpec) -> str:
                 card_day AS (PARTITION BY card ORDER BY ts RANGE BETWEEN {day} PRECEDING AND 1 PRECEDING),
                 card_week AS (PARTITION BY card ORDER BY ts RANGE BETWEEN {week} PRECEDING AND 1 PRECEDING),
                 device_hour AS (PARTITION BY device ORDER BY ts RANGE BETWEEN {hour} PRECEDING AND 1 PRECEDING),
+                email_day AS (PARTITION BY mail ORDER BY ts RANGE BETWEEN {day} PRECEDING AND 1 PRECEDING),
                 device_day AS (PARTITION BY device ORDER BY ts RANGE BETWEEN {day} PRECEDING AND 1 PRECEDING)
         ), stats AS (
             -- n * stddev_pop(cents) via exact HUGEINT moments avoids cancellation near the amount limit.
@@ -83,6 +93,8 @@ def _window_query(spec: FeatureSpec) -> str:
         SELECT tx_id AS external_tx_id, card_tx_count_1h, card_tx_count_24h,
                card_amount_sum_1h, card_amount_sum_24h,
                device_tx_count_1h, device_tx_count_24h, device_distinct_cards_24h,
+               distinct_devices_per_card_7d, distinct_cards_per_email_24h, distinct_cards_per_device_1h,
+               distinct_email_keys_per_card_7d,
                card_amount_sum_24h AS card_amt_sum_24h,
                CASE WHEN n = 0 THEN 0.0 ELSE total / n / 100 END AS card_amt_mean_7d,
                CASE WHEN n < 2 OR scaled_std <= {spec.std_floor} * 100 * n THEN 0.0
@@ -98,7 +110,7 @@ def compute_features(transactions: pd.DataFrame, *, schema_hash: str = SCHEMA_HA
     spec = load_feature_spec(schema_hash)
     with duckdb.connect(config={"threads": 2}) as db:
         db.register("events", transactions)
-        return db.sql(_window_query(spec)).df()
+        return db.sql(_window_query(spec, list(transactions.columns))).df()
 
 
 def compute_parquet(source: Path, target: Path, *, schema_hash: str = SCHEMA_HASH) -> None:
@@ -114,5 +126,5 @@ def compute_parquet(source: Path, target: Path, *, schema_hash: str = SCHEMA_HAS
         db.execute("SET preserve_insertion_order = false")
         db.read_parquet(str(source)).create_view("events")
         output = Path(stage) / "features.parquet"
-        db.sql(_window_query(spec)).write_parquet(str(output))
+        db.sql(_window_query(spec, db.table("events").columns)).write_parquet(str(output))
         output.replace(target)

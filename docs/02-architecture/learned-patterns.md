@@ -1,4 +1,16 @@
-# Learned patterns · WAVE_03 to WAVE_09
+# Learned patterns · WAVE_03 to WAVE_10
+
+## WAVE_10 · Keep history semantics independent of storage limits
+
+At a shared timestamp, a new edge must leave all strictly earlier visits visible to sibling requests. Retain transaction edges and deduplicate after the time filter. A bounded cache cannot recover discarded evidence. Compare the relevant counts against committed history and use the database aggregates at saturation. See [ADR-006](adr/ADR-006-v2-entity-graph-venn-abers-multiworker.md).
+
+## WAVE_10 · Check loss by slice before interpreting a bias improvement
+
+In the highest amount band, the IEEE-CIS bias ratio moved from 0.795506 to 0.805398, yet loss rose by USD 970.012. Calibration at the group mean does not determine which transactions cross an action threshold. Evaluate paired realized costs and keep the Validation selection fixed. Publish interval widths separately when another calibrator wins.
+
+## WAVE_10 · Verify counters against durable outcomes
+
+A successful scrape can still reflect only one process. In the disk test, three process files contributed to a total of 680 observations. Check request and histogram counts against the known input including warmups. In production, retries can raise the number of responses above the number of unique transactions. Connection headroom improved with three workers while throughput fell. Profile shared entity lock waits before adding more processes.
 
 ## [LEARNED_PATTERN: Cost-Matrix-Dominance-Hold]
 

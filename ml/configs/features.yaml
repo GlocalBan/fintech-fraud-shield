@@ -1,11 +1,11 @@
-# Only the contract's ordered velocity fields enter the v1.0 model.
-schema_hash: fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07
+# Only the contract's ordered velocity fields enter the v2.0 model.
+schema_hash: 0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140
 window_bounds: '[t-W, t)'
 time_basis: UTC event time
 windows:
   1h: {seconds: 3600, scope: model}
   24h: {seconds: 86400, scope: model}
-  7d: {seconds: 604800, scope: history}
+  7d: {seconds: 604800, scope: model}
 cold_start:
   empty_value: 0
   missing_entity_value: 0

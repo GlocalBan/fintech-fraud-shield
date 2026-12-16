@@ -24,7 +24,7 @@ def validate(matrix):
     if (
         matrix.ndim != 2
         or not len(matrix)
-        or matrix.shape[1] != 12
+        or matrix.shape[1] != len(load_feature_spec().contract["x-model-feature-order"])
         or matrix.dtype != np.float64
         or not np.isfinite(matrix).all()
     ):

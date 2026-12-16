@@ -23,8 +23,8 @@ def test_blend_numerical_parity():
     from backend.app.ml.serving import Registry
     from shared.feature_spec import ROOT
 
-    reg = Registry(ROOT / "ml/artifacts/runtime")
-    x = np.zeros((1000, 12), dtype=np.float32)
+    reg = Registry(ROOT / "ml/artifacts/v20/runtime")
+    x = np.zeros((1000, 16), dtype=np.float32)
     x[:, 0] = np.linspace(0, 2500, 1000)
     maps = reg.calibrators
     predictions = [

@@ -63,7 +63,7 @@ def test_disk_load_cli():
     from scripts.benchmark_latency import options
 
     args = options(["--mode", "container-disk-load"])
-    assert args.concurrency == [1, 10, 25] and args.requests_per_level == 150 and args.warmup == 20
+    assert args.concurrency == [1, 10, 25, 50] and args.requests_per_level == 150 and args.warmup == 20
     for bad in ("0", "1,1", "-1", "bad"):
         with pytest.raises(SystemExit):
             options(["--mode", "container-disk-load", "--concurrency", bad])
@@ -75,7 +75,9 @@ def test_disk_fail_closed():
     assert disk_ok([False] * 150, [False] * 150, 39)
     assert not disk_ok([False], [True], 1)
     assert not disk_ok([True], [False], 2)
-    assert not disk_ok([False], [False], 40)
+    assert not disk_ok([False], [False], 72)
+    assert disk_ok([False] * 150, [False] * 150, 71)
+    assert full_projection("680|680|680", 680)
     assert full_projection("510|510|510", 510)
     for evidence in ["510|509|510", "510|510|509", "0|0|0"]:
         assert not full_projection(evidence, 510)

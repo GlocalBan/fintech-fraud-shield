@@ -9,9 +9,9 @@ from shared.feature_spec import ROOT
 def test_drift_under_hold():
     from ml.src.drift_monitor import compare
 
-    meta = json.loads((ROOT / "ml/artifacts/metadata.json").read_text(encoding="utf-8"))
+    meta = json.loads((ROOT / "ml/artifacts/v20/metadata.json").read_text(encoding="utf-8"))
     meta["promotion_status"] = "HOLD_MODEL_PROMOTION"
-    x = np.ones((100, 12))
+    x = np.ones((100, 16))
     x[:, 0] = np.arange(100)
     x[:, 5] = np.arange(100) % 5
     scores = np.linspace(0, 0.4, 100)
@@ -23,7 +23,7 @@ def test_drift_under_hold():
     assert result["amount_psi"] == pytest.approx(0)
     assert max(result["velocity_ks"].values()) == 0
     assert result["cold_start_delta"]["card_tx_count_1h"] == 0
-    assert len(result["missing_delta"]) == 12
+    assert len(result["missing_delta"]) == 16
     current = x.copy()
     current[:25, 3] = -1
     current[:10, 4] = np.nan
@@ -47,7 +47,7 @@ def test_amount_identity(holdout):
     from ml.src.drift_monitor import amount_metrics
 
     if holdout:
-        with np.load(ROOT / "ml/data/processed/serving_samples.npz") as f:
+        with np.load(ROOT / "ml/data/processed/v20/serving_samples.npz") as f:
             x = f["test"][:, 0]
         assert len(x) == 88581 and x.dtype == np.float32
     else:
@@ -62,7 +62,7 @@ def test_amount_identity(holdout):
 def test_reference_guard(tmp_path, bad):
     from ml.src.reference import load_reference, write_reference
 
-    x = np.ones((10, 12), dtype=np.float32)
+    x = np.ones((10, 16), dtype=np.float32)
     write_reference(tmp_path, x)
     ref = load_reference(tmp_path)
     assert ref.dtype == np.float64

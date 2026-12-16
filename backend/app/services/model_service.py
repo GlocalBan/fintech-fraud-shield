@@ -7,7 +7,8 @@ from sqlalchemy import String, func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import ModelVersion, RiskRule
-from backend.app.ml.serving import ROLES
+from backend.app.ml.portable import escalate
+from backend.app.ml.serving import ROLES, Estimate
 from shared.decision_policy import POLICY, SPEC, evaluate_decision
 from shared.feature_spec import ROOT, SCHEMA_HASH
 
@@ -17,10 +18,23 @@ MACHINES = {
 }
 
 
-def policy_audit(prob, amount, rule, queue_lambda=0.0, guard=None):
+def policy_audit(prob, amount, rule, queue_lambda=0.0, guard=None, registry=None):
     decision = evaluate_decision(prob, amount, lambda_queue_penalty=queue_lambda)
     action = rule["action"] if rule else decision.action
+    uncertainty = {}
+    if isinstance(prob, Estimate):
+        width = prob.upper - prob.lower
+        adjusted = escalate(action, amount, width, registry.delta) if registry.use_va and not rule else action
+        uncertainty = {
+            "venn_abers_p0": prob.lower,
+            "venn_abers_p1": prob.upper,
+            "venn_abers_width": width,
+            "venn_abers_point": prob.upper / (1 + width),
+            "uncertainty_escalated": adjusted != action,
+        }
+        action = adjusted
     return {
+        **uncertainty,
         "policy_version": SPEC["policy_version"],
         "model_action": decision.action,
         "action": "REVIEW" if guard and action == "APPROVE" else action,
@@ -68,7 +82,7 @@ async def upgrade_rc1(session, registry):
     shadow.state = transition("model-lifecycle", shadow.state, "retire")
     await session.flush()
     uri = registry.uris["champion"]
-    version = identity(registry.meta["release_v12"]["primary"], uri)
+    version = identity(registry.meta["release_v20"]["primary"], uri)
     candidate = ModelVersion(
         model_version=version,
         state="CANDIDATE",
@@ -84,14 +98,20 @@ async def upgrade_rc1(session, registry):
     await swap(session, registry, version)
 
 
+async def sync_active_bundle_registry(session, registry):
+    """Serialize empty-database seeding and same-schema upgrades across Uvicorn workers."""
+    await seed(session, registry)
+    await active(session, registry)
+
+
 async def seed(session, registry):
     await lock_models(session)
     if not await session.scalar(select(ModelVersion.model_version).limit(1)):
         for role in ROLES:
             uri = registry.uris[role]
             family = registry.meta[role + "_family"]
-            if role == "champion" and registry.meta.get("blend_v12"):
-                family = registry.meta["release_v12"]["primary"]
+            if role == "champion" and registry.meta.get("blend_v20"):
+                family = registry.meta["release_v20"]["primary"]
             # Preserve v1.0 diagnostic columns for API compatibility only.
             thresholds = registry.meta["thresholds"][role]
             session.add(

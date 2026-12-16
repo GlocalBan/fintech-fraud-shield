@@ -4,6 +4,7 @@ import asyncio
 import logging
 from concurrent.futures import Future
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from threading import Thread
 from time import monotonic
@@ -12,7 +13,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from backend.app.core.idempotency import KEY
-from shared.feature_spec import MICROS, SCHEMA_HASH, load_feature_spec
+from shared.feature_spec import EDGE_CAP, MICROS, SCHEMA_HASH, email_key, load_feature_spec
 
 logger = logging.getLogger("fraud.http.velocity")
 
@@ -174,7 +175,10 @@ class RedisOnlineStore:
         amount: Decimal | float,
         card_uid: str,
         device_id: str | None = None,
+        P_emaildomain: str | None = None,
+        addr1: int | None = None,
         read_only: bool = False,
+        check_projection: bool = False,
         decision: str | None = None,
     ) -> dict[str, float]:
         device = "" if device_id is None else device_id
@@ -187,6 +191,9 @@ class RedisOnlineStore:
         timestamp = _units(tx_ts, MICROS, 9_007_199_254)
         cents = _units(amount, 100, 1_000_000)
         keys = [f"{{velocity}}:card:{card_uid}", f"{{velocity}}:device:{device}", f"{{velocity}}:seen:{external_tx_id}"]
+        mail = email_key(P_emaildomain, addr1)
+        token = sha256(mail.encode("utf-8")).hexdigest() if mail else ""
+        keys.append(f"{{velocity}}:email:{token}")
         args: list[str | int | float] = [
             external_tx_id,
             card_uid,
@@ -195,6 +202,8 @@ class RedisOnlineStore:
             cents,
             *self._windows,
             int(read_only),
+            token,
+            EDGE_CAP,
         ]
         if self.queue is not None and (read_only or decision is not None):
             keys.append("{velocity}:review_queue")
@@ -202,13 +211,14 @@ class RedisOnlineStore:
         result = await self._script(keys=keys, args=args)
         result[2] /= 100
         result[3] /= 100
-        fields = dict(zip(self._columns, result[:7], strict=True))
+        fields = dict(zip(self._columns, result[:11], strict=True))
         return {
-            **({"_queue_lambda": float(result[10])} if read_only and self.queue is not None else {}),
+            **({"_queue_lambda": float(result[16])} if read_only and self.queue is not None else {}),
+            **({"_card_week": result[14], "_email_day": result[15]} if check_projection else {}),
             **fields,
             "card_amt_sum_24h": fields["card_amount_sum_24h"],
-            "card_amt_mean_7d": float(result[7]),
-            "card_amt_zscore_7d": float(result[8]),
-            "time_since_last_tx_sec": float(result[9]),
+            "card_amt_mean_7d": float(result[11]),
+            "card_amt_zscore_7d": float(result[12]),
+            "time_since_last_tx_sec": float(result[13]),
             "device_unique_cards_24h": fields["device_distinct_cards_24h"],
         }

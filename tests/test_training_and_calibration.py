@@ -48,7 +48,7 @@ def test_contract_projection():
     import pandas as pd
 
     order = feature_order()
-    assert len(order) == 12 and "card_amt_mean_7d" not in order
+    assert len(order) == 16 and "card_amt_mean_7d" not in order
     frame = pd.DataFrame(
         [
             {**dict.fromkeys(order, 0), "ProductCD": "W", "P_emaildomain": "a"},
@@ -56,7 +56,7 @@ def test_contract_projection():
         ]
     )
     x, mapping = encode(frame, np.array([0]))
-    assert x.shape == (2, 12) and x.dtype == np.float32
+    assert x.shape == (2, 16) and x.dtype == np.float32
     assert "b" not in mapping["P_emaildomain"] and x[1, 4] == -1 and x[1, 3] == -1
 
 

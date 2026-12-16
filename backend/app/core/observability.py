@@ -4,8 +4,10 @@ from datetime import UTC, datetime
 from time import perf_counter
 
 from fastapi import FastAPI, Request, Response
-from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Histogram, generate_latest
+from prometheus_client import CollectorRegistry, Counter, Histogram
 from starlette.middleware.base import RequestResponseEndpoint
+
+from backend.app.core.metrics import CONTENT_TYPE, ScoringMetrics
 
 
 class JsonFormatter(logging.Formatter):
@@ -31,6 +33,7 @@ def install_observability(app: FastAPI) -> None:
         logger.propagate = False
 
     registry = CollectorRegistry()
+    app.state.scoring_metrics = ScoringMetrics(registry)
     app.state.shadow_errors = Counter("fraud_shadow_errors", "Failed or dropped shadow scores", registry=registry)
     requests = Counter("fraud_http_requests", "HTTP requests", ("route", "status"), registry=registry)
     latency = Histogram("fraud_http_duration_seconds", "HTTP response time", ("route",), registry=registry)
@@ -51,4 +54,4 @@ def install_observability(app: FastAPI) -> None:
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics() -> Response:
-        return Response(generate_latest(registry), headers={"Content-Type": CONTENT_TYPE_LATEST})
+        return Response(app.state.scoring_metrics.render(), headers={"Content-Type": CONTENT_TYPE})

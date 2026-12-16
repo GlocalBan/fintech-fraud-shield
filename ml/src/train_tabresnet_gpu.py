@@ -1,8 +1,10 @@
 """CUDA training and standalone ONNX export. No dataset reader here can select the test partition."""
 
 import hashlib
+import json
 import os
 from copy import deepcopy
+from pathlib import Path
 from time import perf_counter
 
 import numpy as np
@@ -12,10 +14,10 @@ import torch
 from onnx import TensorProto, helper, numpy_helper
 from torch import nn
 
-from ml.src import evaluate_policy_v1_1 as base
-from shared.feature_spec import ROOT, SCHEMA_HASH
-
-REPORT = base.DATA / "tabresnet.validation.json"
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA_HASH = json.loads((ROOT / "contracts/feature-contract.json").read_text(encoding="utf-8"))["schema_hash"]
+WORK = ROOT / "ml/data/processed/v20"
+REPORT = WORK / "tabresnet.validation.json"
 # ULB has no card or velocity fields. Pre-declare its separate twelve-input research view.
 ULB_COLUMNS = ["Amount", "V3", "V4", "V7", "V10", "V11", "V12", "V14", "V16", "V17", "V18", "V27"]
 
@@ -34,8 +36,8 @@ class TabResNet(nn.Module):
 
     def __init__(self, train):
         super().__init__()
-        if train.ndim != 2 or train.shape[1] != 12 or not np.isfinite(train).all():
-            raise ValueError("Expected twelve finite training features")
+        if train.ndim != 2 or train.shape[1] not in (12, 16) or not np.isfinite(train).all():
+            raise ValueError("Expected 12 or 16 finite training features")
         transformed = np.sign(train) * np.log1p(np.abs(train))
         lo, hi = np.quantile(transformed, [0.001, 0.999], axis=0).astype(np.float32)
         clipped = np.clip(transformed, lo, hi)
@@ -46,7 +48,7 @@ class TabResNet(nn.Module):
             ("scale", np.maximum(clipped.std(0, dtype=float), 1e-5)),
         ):
             self.register_buffer(key, torch.as_tensor(arr, dtype=torch.float32))
-        self.start = nn.Sequential(nn.Linear(12, 128), nn.LayerNorm(128), nn.SiLU())
+        self.start = nn.Sequential(nn.Linear(train.shape[1], 128), nn.LayerNorm(128), nn.SiLU())
         self.blocks = nn.ModuleList(
             [nn.Sequential(nn.LayerNorm(128), nn.SiLU(), nn.Dropout(0.2), nn.Linear(128, 128)) for _ in range(2)]
         )
@@ -91,7 +93,7 @@ def export(model, rows, target, dataset="ieee-cis"):
     graph = helper.make_graph(
         nodes,
         "tabresnet",
-        [helper.make_tensor_value_info("features", TensorProto.FLOAT, [None, 12])],
+        [helper.make_tensor_value_info("features", TensorProto.FLOAT, [None, len(params["lo"])])],
         [helper.make_tensor_value_info("logit", TensorProto.FLOAT, [None, 1])],
         [numpy_helper.from_array(v, k) for k, v in params.items()],
     )
@@ -120,13 +122,15 @@ def export(model, rows, target, dataset="ieee-cis"):
 
 
 def train(dataset, device):
-    x, y, amount, ts, train_idx, val, _ = base.partition(dataset, holdout=False)
-    x = view(dataset, x)
-    boundary = ts[val[len(val) // 2]]
-    early = val[ts[val] < boundary - base.CONFIG["embargo_sec"][dataset]]
-    if len(early) < 1000 or ts[train_idx].max() + base.CONFIG["embargo_sec"][dataset] > ts[early].min():
+    with np.load(WORK / f"{dataset}.gpu.npz", allow_pickle=False) as data:
+        if str(data["schema_hash"]) != SCHEMA_HASH:
+            raise ValueError("Stale development features")
+        x, y, amount, ts = view(dataset, data["x"]), data["y"], data["amount"], data["ts"]
+        n, seed, columns = int(data["n"]), int(data["seed"]), data["columns"].tolist()
+    train_idx, early = np.arange(n), np.arange(n, len(y))
+    if len(early) < 1000 or ts[train_idx].max() >= ts[early].min():
         raise ValueError("Invalid validation window")
-    torch.manual_seed(base.SEED)
+    torch.manual_seed(seed)
     start = perf_counter()
     model = TabResNet(x[train_idx]).to(device)
 
@@ -165,7 +169,7 @@ def train(dataset, device):
     model.load_state_dict(state)
     torch.cuda.synchronize()
     seconds = perf_counter() - start
-    path = base.BUNDLE / "tabresnet.onnx" if dataset == "ieee-cis" else base.DATA / "ulb_tabresnet.onnx"
+    path = WORK / f"{dataset}.tabresnet.onnx"
     diff = export(model, vx[:1000], path, dataset)
     result = {
         "device": device,
@@ -173,14 +177,14 @@ def train(dataset, device):
         "torch": str(torch.__version__),
         "cuda": torch.version.cuda,
         "seconds": seconds,
-        "seed": base.SEED,
+        "seed": seed,
         "train_n": len(train_idx),
         "early_n": len(early),
         "early_end": int(ts[early].max()),
         "epochs": epoch,
         "best_epoch": best_epoch,
         "bce": best,
-        "columns": base.CONFIG["MODEL_FEATURE_ORDER"] if dataset == "ieee-cis" else ULB_COLUMNS,
+        "columns": columns if dataset == "ieee-cis" else ULB_COLUMNS,
         "parity_n": 1000,
         "max_abs_diff": diff,
         "bytes": path.stat().st_size,
@@ -192,12 +196,12 @@ def train(dataset, device):
 
 
 if __name__ == "__main__":
-    if REPORT.exists() or (base.DATA / "ceiling.lock.json").exists():
+    if REPORT.exists() or (WORK / "selection.json").exists():
         raise FileExistsError("Existing GPU evidence")
     os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
     torch.use_deterministic_algorithms(True)
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA required")
-    device = "cuda:1" if torch.cuda.device_count() > 1 else "cuda:0"
-    torch.cuda.set_device(device)
-    base.save_json(REPORT, {d: train(d, device) for d in base.BOUNDS})
+    if not torch.cuda.is_available() or "4070" not in torch.cuda.get_device_name(0):
+        raise RuntimeError("RTX 4070 required on cuda:0")
+    torch.cuda.set_device("cuda:0")
+    results = {d: train(d, "cuda:0") for d in ("ieee-cis", "ulb")}
+    REPORT.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n", encoding="utf-8")

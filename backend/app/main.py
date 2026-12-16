@@ -14,7 +14,7 @@ from backend.app.core.observability import install_observability
 from backend.app.db.session import Database
 from backend.app.feature_store.redis_online_store import RedisOnlineStore, VelocityIO
 from backend.app.ml.serving import Registry, SchemaMismatch
-from backend.app.services.model_service import active, seed
+from backend.app.services.model_service import active, sync_active_bundle_registry
 from backend.app.services.shadow_runner import ShadowRunner
 
 logger = logging.getLogger("fraud.serving")
@@ -61,7 +61,7 @@ async def lifespan(app: FastAPI):
                     )
                 )
                 async with db.transaction() as session:
-                    await seed(session, state.registry)
+                    await sync_active_bundle_registry(session, state.registry)
                 shadow = state.shadow = ShadowRunner(db.sessions, state.registry, state.shadow_errors)
                 state.error = None
         except SchemaMismatch:
@@ -70,6 +70,7 @@ async def lifespan(app: FastAPI):
             logger.error("startup_failed %s", type(exc).__name__)
         yield
     finally:
+        state.scoring_metrics.close()
         if shadow:
             await shadow.close()
         if io is not None:

@@ -18,7 +18,7 @@ def levels(value):
     return numbers
 
 
-POOL_CAP = 40
+POOL_CAP = 72
 
 
 def disk_ok(errors, degraded, peak):
@@ -148,12 +148,15 @@ def options(argv=None):
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--warmup", type=int)
-    parser.add_argument("--concurrency", type=levels, default=[1, 10, 25])
+    parser.add_argument("--concurrency", type=levels, default=[1, 10, 25, 50])
     parser.add_argument("--requests-per-level", type=int, default=150)
     parser.add_argument("--threshold-ms", type=float, default=40)
     parser.add_argument("--mode", choices=["asgi", "container", "container-disk-load"], default="asgi")
     parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--outage-drill", action="store_true")
     args = parser.parse_args(argv)
+    if args.outage_drill and args.mode != "container":
+        parser.error("The outage drill needs a dedicated sequential container stack")
     disk = args.mode == "container-disk-load"
     if args.warmup is None:
         args.warmup = 20 if disk else 10
@@ -281,6 +284,60 @@ def network_client(args):
         conn.close()
 
 
+def scrape(compose, expected):
+    probe = """
+import pathlib,os,urllib.request
+from prometheus_client.parser import text_string_to_metric_families
+with urllib.request.urlopen('http://127.0.0.1:8000/metrics',timeout=10) as response:
+    assert response.status==200 and response.headers['Content-Type']=='text/plain; version=0.0.4; charset=utf-8'
+    body=response.read().decode('utf-8')
+samples=[s for m in text_string_to_metric_families(body) for s in m.samples]
+def total(name):
+    return sum(s.value for s in samples if s.name==name)
+pids=list(pathlib.Path(os.environ['PROMETHEUS_MULTIPROC_DIR']).glob('counter_*.db'))
+print('metrics HTTP 200, workers',len(pids),'scores',total('fraud_scoring_requests_total'),
+      'timings',total('fraud_scoring_duration_seconds_count'),'widths',total('fraud_venn_abers_interval_width_count'))
+assert total('fraud_scoring_requests_total')==total('fraud_scoring_duration_seconds_count')==expected
+assert total('fraud_venn_abers_interval_width_count')==expected and total('fraud_scoring_duration_seconds_sum')>0
+assert len(pids)==int(os.environ['FRAUD_UVICORN_WORKERS'])
+"""
+    print(compose("exec", "-T", "backend", "python", "-c", f"expected={expected}\n" + probe), flush=True)
+
+
+def outage(compose, up):
+    probe = """
+import json,time,urllib.request
+from urllib.error import HTTPError
+def score(i):
+    key=('offline-' if offline else 'recovery-')+str(i)
+    data={"external_tx_id":key,"card_uid":key,"amount":250,"features":{"TransactionAmt":250,"ProductCD":"W","card1":11},
+          "tx_timestamp":"2026-12-01T11:01:00Z"}
+    req=urllib.request.Request("http://127.0.0.1:8000/v1/scoring",json.dumps(data).encode('utf-8'),
+                               {"Content-Type":"application/json","Idempotency-Key":key})
+    with urllib.request.urlopen(req,timeout=10) as r:
+        assert r.status==200
+        return r.headers['X-Fraud-Degraded-Mode'],json.loads(r.read().decode('utf-8'))['decision']
+if offline:
+    rows=[score(i) for i in range(4)]
+    assert rows==[('true','REVIEW')]*4
+    print('Redis stopped, 4x250 USD, 4x200 REVIEW degraded, 0 HTTP 500')
+else:
+    for i in range(30):
+        if score(i)[0]=='false':
+            print('Redis recovery HTTP 200, degraded=false')
+            break
+        time.sleep(.3)
+    else:
+        raise RuntimeError('Recovery not observed')
+"""
+    compose("stop", "redis")
+    try:
+        print(compose("exec", "-T", "backend", "python", "-c", "offline=True\n" + probe), flush=True)
+    finally:
+        up("redis")
+    print(compose("exec", "-T", "backend", "python", "-c", "offline=False\n" + probe), flush=True)
+
+
 def container(args):
     import os
     import secrets
@@ -402,6 +459,7 @@ def container(args):
                 != "0"
             ):
                 raise RuntimeError("Persisted degraded or missing velocity audit")
+            scrape(compose, n)
             return result.returncode
         n = (args.samples + args.warmup) * 3 * args.runs
         for _ in range(20):
@@ -414,6 +472,10 @@ def container(args):
         else:
             raise RuntimeError(f"Unexpected outbox/projected/shadow counts: {counts}")
         print("outbox/projected/shadow", counts, flush=True)
+        if not args.profile:
+            scrape(compose, n)
+        if args.outage_drill:
+            outage(compose, up)
         return result.returncode
     finally:
         # A timed-out Docker CLI can leave its client running. Only clean this project.

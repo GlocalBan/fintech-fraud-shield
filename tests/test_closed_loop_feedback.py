@@ -182,7 +182,7 @@ async def test_governance(live, monkeypatch):
     challenger = next(v["model_version"] for v in versions if v["state"] == "CHALLENGER")
     ref = max(REF, datetime.now(UTC) + DAY)
     batch = await load_dataset(state.db, ref)
-    assert len(batch.samples) == 64 and all(len(s.features) == 12 for s in batch.samples)
+    assert len(batch.samples) == 64 and all(len(s.features) == 16 for s in batch.samples)
     result = await evaluate_shadow(state.db, champion, challenger, ref, min_samples=50)
     assert result.n == 64 and result.lower_bound > 0 and result.verdict == "PROMOTE_READY"
     assert (await evaluate_shadow(state.db, champion, challenger, ref, psmt_days=50000)).n == 0

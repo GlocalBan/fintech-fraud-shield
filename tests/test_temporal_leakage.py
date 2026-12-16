@@ -15,6 +15,10 @@ MODEL = (
     "device_tx_count_1h",
     "device_tx_count_24h",
     "device_distinct_cards_24h",
+    "distinct_devices_per_card_7d",
+    "distinct_cards_per_email_24h",
+    "distinct_cards_per_device_1h",
+    "distinct_email_keys_per_card_7d",
 )
 EXTRA = (
     "card_amt_sum_24h",
@@ -67,6 +71,10 @@ def test_half_open_cutoffs_and_population_std():
             "device_tx_count_1h": 3,
             "device_tx_count_24h": 5,
             "device_distinct_cards_24h": 2,
+            "distinct_devices_per_card_7d": 1,
+            "distinct_cards_per_email_24h": 0,
+            "distinct_cards_per_device_1h": 2,
+            "distinct_email_keys_per_card_7d": 0,
             "card_amt_sum_24h": 180,
             "card_amt_mean_7d": 35,
             "card_amt_zscore_7d": 35 / math.sqrt(1750 / 6),

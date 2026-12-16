@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Fraud feature vector",
   "description": "The schema_hash is lowercase SHA-256 of UTF-8 JSON with schema_hash omitted, all object keys sorted recursively, ASCII escapes enabled, no whitespace between tokens and array order preserved.",
-  "version": "1.0",
+  "version": "2.0",
   "type": "object",
   "required": [
     "TransactionAmt",
@@ -16,7 +16,11 @@
     "card_amount_sum_24h",
     "device_tx_count_1h",
     "device_tx_count_24h",
-    "device_distinct_cards_24h"
+    "device_distinct_cards_24h",
+    "distinct_devices_per_card_7d",
+    "distinct_cards_per_email_24h",
+    "distinct_cards_per_device_1h",
+    "distinct_email_keys_per_card_7d"
   ],
   "additionalProperties": false,
   "properties": {
@@ -62,6 +66,26 @@
     "device_distinct_cards_24h": {
       "type": "integer",
       "minimum": 0
+    },
+    "distinct_devices_per_card_7d": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "distinct_cards_per_email_24h": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "distinct_cards_per_device_1h": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "distinct_email_keys_per_card_7d": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
     }
   },
   "x-model-feature-order": [
@@ -76,7 +100,11 @@
     "card_amount_sum_24h",
     "device_tx_count_1h",
     "device_tx_count_24h",
-    "device_distinct_cards_24h"
+    "device_distinct_cards_24h",
+    "distinct_devices_per_card_7d",
+    "distinct_cards_per_email_24h",
+    "distinct_cards_per_device_1h",
+    "distinct_email_keys_per_card_7d"
   ],
   "x-velocity": {
     "window": "[t-W, t)",
@@ -127,6 +155,30 @@
         "entity_key": "device_id",
         "window_seconds": 86400,
         "aggregate": "distinct_card_uid"
+      },
+      {
+        "name": "distinct_devices_per_card_7d",
+        "entity_key": "card_uid",
+        "window_seconds": 604800,
+        "aggregate": "distinct_device_id"
+      },
+      {
+        "name": "distinct_cards_per_email_24h",
+        "entity_key": "email_key",
+        "window_seconds": 86400,
+        "aggregate": "distinct_card_uid"
+      },
+      {
+        "name": "distinct_cards_per_device_1h",
+        "entity_key": "device_id",
+        "window_seconds": 3600,
+        "aggregate": "distinct_card_uid"
+      },
+      {
+        "name": "distinct_email_keys_per_card_7d",
+        "entity_key": "card_uid",
+        "window_seconds": 604800,
+        "aggregate": "distinct_email_key"
       }
     ]
   },
@@ -176,5 +228,15 @@
       }
     }
   },
-  "schema_hash": "fdfdcf2da1e46c3a32ef5762c24fd35a9447d74ea89a1a6c7ca845f91d522f07"
+  "x-aliases": {
+    "distinct_cards_per_device_24h": "device_distinct_cards_24h"
+  },
+  "x-entity-graph": {
+    "card_uid": "card_<card1>_addr_<addr1 or missing> for IEEE-CIS. API supplies the opaque key.",
+    "device_id": "Case-sensitive opaque ID. IEEE-CIS uses lowercase SHA-256 hex of nonempty DeviceInfo UTF-8 bytes. Null or empty is absent.",
+    "email_key": "Lowercase ASCII P_emaildomain trimmed of surrounding spaces, joined with | and base-10 addr1. Both must be present. This groups addresses by domain and region, not by individual mailbox. Redis hashes the joined key with SHA-256.",
+    "online_retention": "Up to 500 most recent transaction edges per entity. Exact below saturation for chronological events. Overflow drops oldest edges. Exclude all timestamp peers before counting distinct endpoints.",
+    "cap": 500
+  },
+  "schema_hash": "0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140"
 }

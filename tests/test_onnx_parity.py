@@ -6,8 +6,9 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from ml.src.export_onnx import BUNDLE, explain_top3, verify_metadata
-from ml.src.train_benchmark import DATA
+from ml.src.evaluate_v2_0 import BUNDLE
+from ml.src.evaluate_v2_0 import WORK as DATA
+from ml.src.export_onnx import explain_top3, verify_metadata
 from shared.feature_spec import SCHEMA_HASH, load_feature_spec
 
 
@@ -28,7 +29,7 @@ def bundle():
 
 def test_validation_thresholds(bundle):
     meta, _ = bundle
-    runs = json.loads((DATA / "benchmark.json").read_text(encoding="utf-8"))["results"]
+    runs = json.loads((DATA.parent / "benchmark.json").read_text(encoding="utf-8"))["results"]
     keys = ("threshold_review", "threshold_block")
     for role in ("champion", "challenger"):
         run = next(r for r in runs if r["dataset"] == "ieee-cis" and r["arm"] == meta[role + "_arm"])
