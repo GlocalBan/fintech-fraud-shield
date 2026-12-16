@@ -21,8 +21,8 @@ def levels(value):
 POOL_CAP = 72
 
 
-def disk_ok(errors, degraded, peak):
-    return not any(errors) and not any(degraded) and 0 < peak < POOL_CAP
+def disk_ok(errors, degraded, peak, capacity=POOL_CAP):
+    return not any(errors) and not any(degraded) and 0 < peak < capacity <= 80 and peak <= POOL_CAP
 
 
 def full_projection(counts, n):
@@ -61,6 +61,7 @@ async def disk_client(args):
             }
             start = perf_counter_ns()
             ok = degraded = False
+            phases = {}
             try:
                 conn.request(
                     "POST",
@@ -74,9 +75,11 @@ async def disk_client(args):
                 header = response.getheader("X-Fraud-Degraded-Mode")
                 ok = ok and header in ("true", "false")
                 degraded = header == "true"
+                if args.profile and ok:
+                    phases = json.loads(response.getheader("x-benchmark"))
             except (HTTPException, OSError, ValueError):
                 conn.close()
-            results.append(((perf_counter_ns() - start) / 1e6, not ok, degraded))
+            results.append(((perf_counter_ns() - start) / 1e6, not ok, degraded, phases))
         return results
 
     try:
@@ -92,7 +95,7 @@ async def disk_client(args):
                 print("CLOSED", level, "max_connections", maximum, flush=True)
                 with ThreadPoolExecutor(max_workers=level) as pool:
                     for phase, n in (("warm", args.warmup), ("load", args.requests_per_level)):
-                        peak = 0
+                        peak = waiting = 0
                         start = perf_counter_ns()
                         tasks = asyncio.gather(
                             *(
@@ -104,19 +107,30 @@ async def disk_client(args):
                             value = await db.fetchval("""SELECT count(*) FROM pg_stat_activity
                                WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()""")
                             peak = max(peak, value)
+                            if args.profile:
+                                waiters = await db.fetchval("""SELECT count(*) FROM pg_locks
+                                    WHERE locktype='advisory' AND NOT granted AND classid=4063""")
+                                waiting = max(waiting, waiters)
                             await asyncio.wait([tasks], timeout=0.005)
                         elapsed = (perf_counter_ns() - start) / 1e9
                         records = [item for batch in await tasks for item in batch]
-                        times, errors, degraded = zip(*records, strict=True)
+                        times, errors, degraded, profiles = zip(*records, strict=True)
                         if len(records) != n:
                             raise ValueError("Incomplete disk workload")
-                        failed |= not disk_ok(errors, degraded, peak)
+                        failed |= not disk_ok(errors, degraded, peak, args.pool_cap)
                         if phase == "load":
+                            if args.profile:
+                                keys = sorted(set().union(*profiles))
+                                stats = {
+                                    k: np.percentile([r.get(k, 0) for r in profiles], [50, 95]).round(4).tolist()
+                                    for k in keys
+                                }
+                                print("PROFILE", level, "email_waiters_peak", waiting, json.dumps(stats), flush=True)
                             p50, p95, p99 = np.percentile(times, [50, 95, 99])
                             print(
                                 f"level={level} n={n} rps={n / elapsed:.3f} p50={p50:.3f} p95={p95:.3f} p99={p99:.3f} "
-                                f"errors={sum(errors) * 100 / n:.3f}% degraded={sum(degraded)} db_peak={peak}/{POOL_CAP} "
-                                f"pool_limit_reached={peak >= POOL_CAP}",
+                                f"errors={sum(errors) * 100 / n:.3f}% degraded={sum(degraded)} db_peak={peak}/{args.pool_cap} "
+                                f"pool_limit_reached={peak >= args.pool_cap}",
                                 flush=True,
                             )
                         else:
@@ -160,8 +174,8 @@ def options(argv=None):
     disk = args.mode == "container-disk-load"
     if args.warmup is None:
         args.warmup = 20 if disk else 10
-    if args.requests_per_level < max(args.concurrency) or (disk and args.profile):
-        parser.error("Use enough requests for each level and profile separately")
+    if args.requests_per_level < max(args.concurrency):
+        parser.error("Use enough requests for each level")
     if args.samples < 100 or args.runs < 2 or args.warmup < 1:
         parser.error("Require samples >= 100, runs >= 2 and warmup >= 1")
     if not math.isfinite(args.threshold_ms) or not 0 < args.threshold_ms <= 40:
@@ -370,13 +384,22 @@ def container(args):
     files = ["-f", "infra/docker-compose.release.yml"]
     disk = args.mode == "container-disk-load"
     config = None
-    if disk:
-        config = DISK_CONFIG
+    if disk or args.profile:
+        config = DISK_CONFIG if disk else "services:\n"
         files.extend(["-f", "-"])
     if args.profile:
+        import base64
+
         probe = Path(__file__).with_name("latency_probe.py").read_text(encoding="utf-8")
-        config = json.dumps({"services": {"backend": {"command": ["python", "-c", probe]}}})
-        files.extend(["-f", "-"])
+        encoded = base64.b64encode(probe.encode("utf-8")).decode("ascii")
+        loader = (
+            "import os,base64,pathlib; "
+            f"pathlib.Path('/tmp/latency_probe.py').write_text(base64.b64decode('{encoded}').decode('utf-8'),encoding='utf-8'); "
+            "os.execlp('python','python','-m','uvicorn','latency_probe:create','--factory','--app-dir','/tmp',"
+            "'--host','0.0.0.0','--port','8000','--no-access-log','--workers',os.environ['FRAUD_UVICORN_WORKERS'])"
+        )
+        backend = json.dumps({"command": ["python", "-c", loader]})
+        config = config.replace("services:\n", "services:\n  backend: " + backend + "\n", 1)
 
     def compose(*cmd):
         return docker("compose", *files, *cmd, document=config).stdout.strip()
@@ -388,6 +411,16 @@ def container(args):
         return compose(
             "exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "fraud", "-d", "fraud", "-Atc", sql
         )
+
+    if disk:
+        settings = json.loads(compose("config", "--format", "json"))["services"]["backend"]["environment"]
+        workers, size, overflow = (
+            int(settings["FRAUD_" + key]) for key in ("UVICORN_WORKERS", "DB_POOL_SIZE", "DB_MAX_OVERFLOW")
+        )
+        args.pool_cap = workers * (size + overflow)
+        if min(workers, size) < 1 or overflow < 0 or args.pool_cap > 80:
+            raise ValueError("Unsafe backend pool settings")
+        print("workers", workers, "pool", size, "overflow", overflow, "capacity", args.pool_cap, flush=True)
 
     try:
         up("postgres", "redis")
@@ -451,6 +484,9 @@ def container(args):
                 time.sleep(0.25)
             print("outbox/projected/shadow", counts, flush=True)
             if not full_projection(counts, n):
+                logs = compose("logs", "--no-log-prefix", "backend")
+                for reason in ("TimeoutError", "ConnectionError", "ResponseError", "velocity_open"):
+                    print("backend events", reason, logs.count(reason), flush=True)
                 raise RuntimeError("Incomplete disk outbox or dropped shadow predictions")
             if (
                 query(

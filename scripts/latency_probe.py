@@ -36,6 +36,9 @@ def install(state):
         with phase(name):
             async with transaction() as session:
                 yield session
+                commit = perf_counter_ns()
+            if row is not None:
+                row[name + "_commit"] = (perf_counter_ns() - commit) / 1e6
 
     async def timed_lookup(**kw):
         with phase("redis_read" if kw.get("read_only") else "redis_write"):
@@ -55,6 +58,7 @@ def install(state):
     wrap(state.registry, "predict", "onnx_infer")
     wrap(state.registry, "reasons", "shap")
     wrap(state.shadow, "submit", "shadow_enqueue")
+    wrap(state.scoring_metrics, "record", "metrics")
     wrap(engine.dialect, "do_ping", "pool_ping")
 
     @event.listens_for(engine, "before_cursor_execute")
@@ -62,6 +66,22 @@ def install(state):
         row = _current.get()
         if row is not None:
             row["sql"] += 1
+            context.probe_start = perf_counter_ns()
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def finish(conn, cursor, sql, params, context, many):
+        row = _current.get()
+        if row is not None:
+            label = (
+                "claim"
+                if sql.startswith("INSERT INTO transactions")
+                else "history"
+                if sql.startswith("SELECT")
+                else "project"
+                if sql.startswith("UPDATE scoring_outbox")
+                else "persist"
+            )
+            row[label] = row.get(label, 0) + (perf_counter_ns() - context.probe_start) / 1e6
 
 
 def profiled(app):
@@ -85,6 +105,12 @@ def profiled(app):
             _current.reset(token)
 
     return handle
+
+
+def create():
+    from backend.app.main import create_app
+
+    return profiled(create_app())
 
 
 if __name__ == "__main__":

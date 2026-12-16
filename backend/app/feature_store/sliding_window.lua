@@ -13,11 +13,20 @@ if KEYS[5] then
     price = math.min(cap, math.max(0, tonumber(state[1]) or 0))
     ewma = tonumber(state[2]) or 0
 end
+local mail, edge_limit = ARGV[11], tonumber(ARGV[12])
 local function reply(snapshot)
-    if KEYS[5] and read_only then snapshot[17] = string.format('%.17g', price) end
+    if read_only then
+        -- Count retained edges as well as eligible visits. Peers at t can
+        -- displace older valid history without appearing in the range.
+        local mask = 0
+        if redis.call('ZCARD', KEYS[1]) >= edge_limit then mask = 1 end
+        if device ~= '' and redis.call('ZCARD', KEYS[2]) >= edge_limit then mask = mask + 2 end
+        if mail ~= '' and redis.call('ZCARD', KEYS[4]) >= edge_limit then mask = mask + 4 end
+        snapshot[17] = price and string.format('%.17g', price) or 0
+        snapshot[18] = mask
+    end
     return snapshot
 end
-local mail, edge_limit = ARGV[11], tonumber(ARGV[12])
 local fingerprint = table.concat({card, device, ARGV[4], ARGV[5], mail}, '|')
 local receipt = redis.call('GET', KEYS[3])
 if receipt then
@@ -35,7 +44,7 @@ local lower = string.format('%.0f', now - week)
 local rows = redis.call('ZRANGEBYSCORE', KEYS[1], lower, upper, 'WITHSCORES')
 local n, total = #rows / 2, 0
 local count_h, count_d, sum_h, sum_d = 0, 0, 0, 0
-local devices, emails, device_count, mail_count = {}, {}, 0, 0
+local devices, emails, device_count, mail_count = n > 0 and {}, n > 0 and {}, 0, 0
 local function add(seen, value)
     if not value or value == '' or seen[value] then return 0 end
     seen[value] = true
@@ -83,15 +92,15 @@ local mail_cards, mail_visits = 0, 0
 if mail ~= '' then
     local visits = redis.call('ZRANGEBYSCORE', KEYS[4], day_start, upper)
     mail_visits = #visits
-    local seen = {}
+    local seen = mail_visits > 0 and {}
     for _, edge in ipairs(visits) do
         mail_cards = mail_cards + add(seen, string.match(edge, '|(.+)$'))
     end
 end
 if device ~= '' then
-    local visits = redis.call('ZRANGEBYSCORE', KEYS[2], string.format('%.0f', now - day), upper, 'WITHSCORES')
+    local visits = redis.call('ZRANGEBYSCORE', KEYS[2], day_start, upper, 'WITHSCORES')
     device_d = #visits / 2
-    local cards, recent = {}, {}
+    local cards, recent = device_d > 0 and {}, device_d > 0 and {}
     for i = 1, #visits, 2 do
         local uid = string.match(visits[i], '|(.+)$')
         distinct = distinct + add(cards, uid)

@@ -1,4 +1,110 @@
-# WAVE_10 · PR-12 · Release v2.0.0
+# WAVE_11 · PR-13 · Release v2.1.0
+
+## Disk WAL and release decision
+
+Keep three Uvicorn workers. The winning service scored 264.136 requests/s at 25 clients and 226.466 at 50, exceeding the historical one-worker thresholds of 93.985 and 84.377. The 16-column evaluation stack still loads the v2.0 LightGBM-1D bundle. The [v2.1 training result](../04-ml-reports/model-card.md) remains on hold. The throughput change measures serving code.
+
+The [benchmark](../../scripts/benchmark_latency.py) sent 20 warmups and 150 measured calls at each concurrency. Each payload uses a new card, the same timestamp and gmail.com with addr1 110. Amounts cycle through 120, 250 and 1,500 USD. PostgreSQL used a volume for PGDATA and ext2/ext3 for pg_wal, with fsync and synchronous_commit enabled. Client latencies are in ms. DB peaks are samples. Historical rows come from the WAVE_10 measurements below.
+
+| Clients | Build / workers | RPS | p50 | p95 | p99 | Errors | Degraded | DB peak | Saturated |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | v1.2 / 1 | 52.448 | 18.611 | 23.836 | 28.155 | 0% | 0 | 2/40 | False |
+| 1 | v2.0 / 3 | 45.326 | 20.959 | 29.941 | 33.946 | 0% | 0 | 5/72 | False |
+| 1 | v2.1 / 3 | 55.833 | 17.832 | 21.161 | 22.431 | 0.000% | 0 | 5/72 | False |
+| 10 | v1.2 / 1 | 80.476 | 120.546 | 156.286 | 168.494 | 0% | 0 | 11/40 | False |
+| 10 | v2.0 / 3 | 78.613 | 125.001 | 145.057 | 154.158 | 0% | 0 | 13/72 | False |
+| 10 | v2.1 / 3 | 122.849 | 76.196 | 105.762 | 126.606 | 0.000% | 0 | 13/72 | False |
+| 25 | v1.2 / 1 | 93.985 | 265.700 | 332.255 | 382.533 | 0% | 0 | 26/40 | False |
+| 25 | v2.0 / 3 | 69.474 | 339.348 | 413.561 | 450.975 | 0% | 0 | 28/72 | False |
+| 25 | v2.1 / 3 | 264.136 | 80.501 | 129.184 | 168.981 | 0.000% | 0 | 28/72 | False |
+| 50 | v1.2 / 1 | 84.377 | 537.848 | 850.783 | 1004.242 | 0% | 0 | 40/40 | True |
+| 50 | v2.0 / 3 | 63.011 | 676.284 | 991.038 | 997.265 | 0% | 0 | 53/72 | False |
+| 50 | v2.1 / 3 | 226.466 | 146.175 | 298.785 | 354.855 | 0.000% | 0 | 52/72 | False |
+
+The v2.1 release run exited 0 with 680 transactions, zero duplicate external IDs or idempotency keys and 680/680 for outbox, projection and shadow. Three pools of 12 plus 12 overflow allow 72 connections. This is a short local measurement with a skewed key and no eligible email history at the shared timestamp. Sustained load, event-time diversity, repeated cards and skewed device traffic need independent testing.
+
+## Phase timings at 25 clients
+
+Both instrumented runs used three workers and 150 measured calls at this level. The v2.0 probe ran levels 1 and 25 (340 total including warmups). The v2.1 probe ran all four (680). Sampling overhead and prior population differ. Each pair is p50 / p95 in ms. Transaction timers include nested operations, so percentiles cannot be added.
+
+| Phase | v2.0 | v2.1 |
+|---|---:|---:|
+| INSERT and advisory lock | 313.3704 / 413.2891 | 6.7452 / 11.3231 |
+| History SELECT | 1.6877 / 8.5712 | 3.5487 / 9.4950 |
+| Persist prediction, case and outbox | 0.8990 / 2.2167 | 3.1069 / 7.5357 |
+| First commit and session close | 6.5848 / 10.2355 | 10.6359 / 18.9289 |
+| Projection marker UPDATE | 0.9924 / 2.3120 | 4.5283 / 7.6643 |
+| Second commit and session close | 3.2395 / 5.2231 | 10.3897 / 16.4946 |
+| Redis read | 0.5227 / 1.3627 | 1.4623 / 4.0041 |
+| Redis write | 0.6478 / 3.2627 | 1.5135 / 4.7967 |
+| ONNX | 0.2450 / 0.6472 | 0.6097 / 2.3881 |
+| Scoring metrics | 0.0378 / 0.0500 | 0.0267 / 0.0400 |
+| Total HTTP | 345.195 / 456.844 | 79.847 / 102.468 |
+
+The peak number of waiting email advisory locks fell from 24 to zero. Only the card key still serializes scoring. The v2.0 SELECT always evaluated five distinct counts and two amount sums along with recovery counts, pending outbox, rules and model revision. Even below 500 visits, it had to plan the aggregates and evaluate a JSONB domain predicate with no dedicated index. V2.1 keeps cardinality and recovery checks in the warm SELECT. Only a Lua cap signal and an incomplete or saturated range trigger the extra aggregate query. More simultaneous database work raised the measured SELECT p95. At one client it fell from 0.7373 to 0.7112 ms. These wall times include scheduling and network waits.
+
+The warm path uses INSERT, SELECT, a single data-modifying CTE and UPDATE, plus one Redis read and one committed projection by EVALSHA. The Lua read checks receipts, limits windows by score, counts unique endpoints and reports full keys with ZCARD. Projection uses score and rank pruning, ZADD NX, expiry, a deduplication receipt and queue state. Metrics update mapped shards on tmpfs, with aggregation on scrape. The entrypoint clears stale shards once before Uvicorn starts.
+
+### Compiled lock statement
+
+The live SQLAlchemy hook captured this statement on a warmed request with card `card_ordinary`, device `ordinary-device` and email domain `gmail.com`.
+
+```sql
+INSERT INTO transactions (id, external_tx_id, idempotency_key, card_uid, device_id, amount, tx_timestamp, features) VALUES ($1::UUID, $2::VARCHAR, $3::VARCHAR, $4::VARCHAR, $5::VARCHAR, $6::NUMERIC(9, 2), $7::TIMESTAMP WITH TIME ZONE, $8::JSONB) ON CONFLICT DO NOTHING RETURNING transactions.id, transactions.external_tx_id, transactions.idempotency_key, transactions.card_uid, transactions.device_id, transactions.amount, transactions.tx_timestamp, transactions.features, pg_advisory_xact_lock($9::INTEGER, hashtext($10::VARCHAR)) AS pg_advisory_xact_lock_1
+```
+
+The ordered bind names are `id`, `external_tx_id`, `idempotency_key`, `card_uid`, `device_id`, `amount`, `tx_timestamp`, `features`, `pg_advisory_xact_lock_2` and `hashtext_1`. The last two values are 4061 and `card_ordinary`. The old substring assertion also counted the alias `pg_advisory_xact_lock_1`. The [corrected check](../../tests/test_hot_path.py) counts calls per statement and sums them over the request. The observed counts were 1, 0, 0 and 0. The 24 other cards all completed before the paused first transaction on the shared device and email key resumed. A subsequent probe saw 25 cards.
+
+On duplicate identities, ON CONFLICT DO NOTHING prevents a uniqueness failure from aborting the transaction. Nineteen replay paths used SAVEPOINTs. All 20 responses matched, PostgreSQL reported zero deadlocks, and the transaction, prediction, case, outbox, shadow and Redis member each existed exactly once.
+
+## Experiments and rejected builds
+
+Build A compared two workers (20 + 15 each) and three (12 + 12 each). Both exited 1. The two-worker run had 678/680 projections, the three-worker run 677/680. Each had all 680 transactions and shadow scores, with zero duplicate IDs and keys. These runs disqualify the two-worker option. Only three workers were evaluated after reusing parameterized SQL statements. The final gain cannot be attributed solely to worker count.
+
+An intermediate build B lacked a UUID bind for the review CTE. It returned 503 on that path and persisted only 228 transactions. Its rates include errors and cannot count as successful throughput. The final statement generates a new UUID in PostgreSQL per inserted case. The instrumented final rerun exited 0 and independently matched all 680 records.
+
+| Clients | Build / workers | RPS | p50 | p95 | p99 | Errors | Degraded | DB peak | Saturated |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | A / 2 | 43.225 | 21.207 | 31.063 | 33.434 | 0.000% | 0 | 3/70 | False |
+| 10 | A / 2 | 144.119 | 64.347 | 76.793 | 81.172 | 0.000% | 0 | 12/70 | False |
+| 25 | A / 2 | 151.632 | 152.837 | 176.477 | 261.534 | 0.000% | 0 | 27/70 | False |
+| 50 | A / 2 | 156.648 | 280.253 | 497.296 | 515.401 | 0.000% | 2 | 49/70 | False |
+| 1 | A / 3 | 50.014 | 19.927 | 23.019 | 23.872 | 0.000% | 0 | 4/72 | False |
+| 10 | A / 3 | 179.273 | 52.085 | 65.902 | 70.969 | 0.000% | 0 | 13/72 | False |
+| 25 | A / 3 | 187.829 | 108.832 | 194.792 | 231.770 | 0.000% | 3 | 27/72 | False |
+| 50 | A / 3 | 191.509 | 186.349 | 384.326 | 439.042 | 0.000% | 0 | 53/72 | False |
+| 1 | B / 3 | 84.316 | 9.600 | 19.063 | 21.800 | 66.667% | 0 | 4/72 | False |
+| 10 | B / 3 | 191.403 | 38.905 | 74.630 | 100.909 | 66.667% | 0 | 13/72 | False |
+| 25 | B / 3 | 269.493 | 70.617 | 125.657 | 181.474 | 66.667% | 0 | 28/72 | False |
+| 50 | B / 3 | 276.014 | 134.345 | 236.596 | 320.267 | 66.667% | 0 | 48/72 | False |
+| 1 | Final profile / 3 | 53.376 | 18.251 | 22.412 | 28.033 | 0.000% | 0 | 4/72 | False |
+| 10 | Final profile / 3 | 125.201 | 75.151 | 98.026 | 124.496 | 0.000% | 0 | 13/72 | False |
+| 25 | Final profile / 3 | 252.702 | 79.847 | 102.468 | 135.608 | 0.000% | 0 | 28/72 | False |
+| 50 | Final profile / 3 | 236.310 | 180.768 | 302.788 | 324.480 | 0.000% | 0 | 51/72 | False |
+
+## Sequential SLA and resilience
+
+Each cell is a client p95 in ms for 100 requests after 10 warmups. All 18 passed the strict 40 ms threshold.
+
+| Transport | Run | APPROVE | REVIEW | BLOCK |
+|---|---:|---:|---:|---:|
+| Container | 1 | 15.471 | 14.215 | 14.440 |
+| Container | 2 | 14.089 | 14.805 | 14.355 |
+| Container | 3 | 14.567 | 15.010 | 16.753 |
+| ASGI | 1 | 26.068 | 25.967 | 25.401 |
+| ASGI | 2 | 27.226 | 26.668 | 26.145 |
+| ASGI | 3 | 26.506 | 28.609 | 26.177 |
+
+HTTP 200 scrapes parsed as Prometheus 0.0.4 with three counter shards. Requests, duration counts and width counts matched 680 in Disk-WAL and 990 in sequential HTTP. All 990 sequential projections and shadows completed. Four USD 250 scores while Redis was stopped returned HTTP 200 REVIEW with degradation. Restart restored normal scoring. No HTTP 500 occurred in the drill. Each disposable stack left zero containers, volumes and networks.
+
+```powershell
+python scripts/benchmark_latency.py --mode container-disk-load --concurrency 1,10,25,50 --requests-per-level 150 --warmup 20
+python scripts/benchmark_latency.py --mode container-disk-load --concurrency 1,10,25,50 --requests-per-level 150 --warmup 20 --profile
+python scripts/benchmark_latency.py --mode container --samples 100 --runs 3 --warmup 10 --threshold-ms 40 --outage-drill
+python scripts/benchmark_latency.py --mode asgi --samples 100 --runs 3 --warmup 10 --threshold-ms 40
+```
+
+## Historical WAVE_10 · PR-12 · Release v2.0.0
 
 ## Disk WAL on the same host
 

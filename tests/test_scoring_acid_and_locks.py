@@ -178,6 +178,12 @@ async def test_idempotency(live):
     client, state = live
     await set_rule(client, "FORCE_REVIEW", "REVIEW", 100)
     isolation_changes = []
+    savepoints = []
+
+    @event.listens_for(state.db.engine.sync_engine, "before_cursor_execute")
+    def observe_retry(conn, cursor, sql, params, context, many):
+        if sql.startswith("SAVEPOINT "):
+            savepoints.append(sql)
 
     @event.listens_for(state.db.engine.sync_engine, "set_connection_execution_options")
     def track_isolation(connection, options):
@@ -188,8 +194,13 @@ async def test_idempotency(live):
         replies = await race(lambda: post(client, "same"))
     finally:
         event.remove(state.db.engine.sync_engine, "set_connection_execution_options", track_isolation)
+        event.remove(state.db.engine.sync_engine, "before_cursor_execute", observe_retry)
     assert isolation_changes == []
+    assert len(savepoints) == 19
     async with state.db.session() as session:
+        assert (
+            await session.scalar(text("SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()")) == 0
+        )
         assert (await session.execute(text("SELECT projected, published FROM scoring_outbox"))).one() == (True, False)
     for response in replies:
         assert check(response, "post", "/v1/scoring", 200)["decision"] == "REVIEW"
@@ -201,7 +212,7 @@ async def test_idempotency(live):
     check(await post(client, "same", key="other"), "post", "/v1/scoring", 409)
     check(await post(client, "different", key="key-same"), "post", "/v1/scoring", 409)
     assert await counts(state) == (1, 1, 1, 1, 1)
-    print("Idempotency 20 identical 200, tx/pred/case/event/shadow=1/1/1/1/1, Redis=1")
+    print("Idempotency 20 identical 200, tx/pred/case/event/shadow=1/1/1/1/1, Redis=1, 19 SAVEPOINTs, 0 deadlocks")
 
 
 @pytest.mark.asyncio

@@ -8,7 +8,7 @@ import joblib  # type: ignore[import-untyped]
 import numpy as np
 import onnxruntime as ort  # type: ignore[import-untyped]
 
-from backend.app.ml.portable import IntervalMap, NeuralPath, calibrated, load_map
+from backend.app.ml.portable import IntervalMap, NeuralPath, SliceMap, calibrated, load_map
 from shared.feature_spec import SCHEMA_HASH, load_feature_spec
 
 ROLES = ("champion", "challenger")
@@ -42,7 +42,7 @@ def ensemble_scores(sessions, rows, weights, maps, *, neural_rows=None, amount=N
     return np.minimum(result, 1.0)
 
 
-def prediction(nets, rows, weights, maps, intervals, use_va, neural_rows=None, decimals=None):
+def prediction(nets, rows, weights, maps, intervals, use_va, neural_rows=None, decimals=None, curve=None, sliced=False):
     """Read each active graph once. IVAP is fitted on uncalibrated mixture scores."""
     raw_mix = np.zeros(len(rows))
     point = np.zeros(len(rows))
@@ -56,9 +56,11 @@ def prediction(nets, rows, weights, maps, intervals, use_va, neural_rows=None, d
         if not np.all((raw >= 0) & (raw <= 1)):
             raise ValueError("Invalid base probability")
         raw_mix += w * raw
-        if not use_va:
+        if not use_va and curve is None:
             point += w * maps[key].predict(raw)
     lo, hi = intervals.bounds(raw_mix if decimals is None else np.round(raw_mix, decimals))
+    if curve is not None and not use_va:
+        point = curve.predict(raw_mix, rows[:, 0], sliced)
     p = hi / (1 - lo + hi) if use_va else np.minimum(point, 1.0)
     if not np.all((p >= 0) & (p <= 1)):
         raise ValueError("Invalid mixture probability")
@@ -119,6 +121,8 @@ class Registry:
         self.ensemble = self.meta.get("blend_v20")
         self.maps: dict = {}
         self.intervals = None
+        self.curve = None
+        self.sliced = False
         if self.ensemble is not None:
             config = self.ensemble
             weights = weights_of(config)
@@ -143,7 +147,12 @@ class Registry:
             self.maps = {role: load_map(params) for role, params in config["maps"].items()}
             if "ivap" in config:
                 self.intervals = IntervalMap.load(config["ivap"])
-                self.use_va = config["method"] == "Venn-Abers"
+                self.use_va = config["method"] in ("Venn-Abers", "unweighted_venn_abers")
+                if "release_v21" in self.meta:
+                    if config["method"] not in ("unweighted_1d", "unweighted_2slice", "unweighted_venn_abers"):
+                        raise ValueError("Unsupported calibration method")
+                    self.curve = SliceMap.load(config["curve"])
+                    self.sliced = config["method"] == "unweighted_2slice"
                 self.delta = config["delta"]
                 if not 0 <= self.delta <= 1:
                     raise ValueError("Invalid escalation width")
@@ -193,7 +202,16 @@ class Registry:
         return weight * p[0] + (1 - weight) * p[1]
 
     def estimate(self, rows):
-        return prediction(self.sessions, rows, weights_of(self.ensemble), self.maps, self.intervals, self.use_va)
+        return prediction(
+            self.sessions,
+            rows,
+            weights_of(self.ensemble),
+            self.maps,
+            self.intervals,
+            self.use_va,
+            curve=self.curve,
+            sliced=self.sliced,
+        )
 
     def primary_scores(self, rows):
         if self.intervals is not None:

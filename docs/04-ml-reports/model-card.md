@@ -1,4 +1,51 @@
-# Fraud scoring model card · WAVE_10 / PR-12
+# Fraud scoring model card · WAVE_11 / PR-13
+
+## v2.1.0 · HOLD_MODEL_PROMOTION
+
+Keep DualONNX-1D v1.2.0 and its matching schema in production. The selected LightGBM increased IEEE-CIS loss by USD 3,535.126 despite passing all seven component checks. The 16-column v2.0 evaluation bundle remains in place. No deployment switch or drift reference replacement occurred.
+
+### Validation selection
+
+The [training program](../../ml/src/evaluate_v2_1.py) fit 12 CPU trees on 403,214 rows. Training weights are 1 + γ log1p(min(amount, 5000)), divided by the training mean. Both tree families keep the existing class imbalance adjustment. Each γ uses the same chronological split. The 80,760 Validation examples have unit weight. Fit on the first 32,231 eligible rows through second 11,328,233 and compare on the last 40,380 starting at second 11,587,434, after the embargo. Holdout starts at second 13,151,880.
+
+Blend LightGBM with XGBoost using LightGBM fractions 0.5, 0.6, 0.7, 0.8 and 1.0. Compare pooled isotonic, inductive Venn-ABERS and two amount slices. The optional neural branch was excluded. The isotonic curve limits slopes to 10 and corrects its intercept to preserve prevalence. The two slices split at USD 500. Their common local fraction is n / (n + 500), where n is the smaller slice count. Venn-ABERS tunes the escalation width on Validation. Select feasible candidates by realized loss, then distance from unit high-amount bias and PR-AUC. Refit calibration on Validation only.
+
+| γ | Best family | LGB weight | Calibration | δ | Loss USD | Bias ≥ 500 | REVIEW % |
+|---:|---|---:|---|---:|---:|---:|---:|
+| 0 | DualONNX | 0.8 | unweighted_venn_abers | 0.0 | 110,905.526 | 0.734366 | 17.095 |
+| 0.25 | LightGBM | 1.0 | unweighted_venn_abers | 0.0 | 111,692.342 | 0.742716 | 17.023 |
+| 0.5 | DualONNX | 0.7 | unweighted_2slice | — | 111,640.804 | 1.080192 | 15.867 |
+| 0.75 | DualONNX | 0.5 | unweighted_venn_abers | 0.0 | 110,922.352 | 0.716494 | 16.875 |
+| 1 | DualONNX | 0.8 | unweighted_venn_abers | 1.0 | 111,047.630 | 0.716324 | 16.818 |
+| 1.5 | LightGBM | 1.0 | unweighted_2slice | — | 109,788.636 | 1.102042 | 16.194 |
+
+Across 90 candidates the winner used γ = 1.5 and unweighted two-slice calibration. Full Validation mean 0.034695394 matched prevalence 0.034695394. Seal SHA-256 `7e3d85a3f5aa1d658bf15becf14254b78c8cf920fc6d76573e1a6ccc73b9f23c` preceded the single score pass. These rows appeared in earlier releases. Independent forward data are still needed.
+
+### IEEE-CIS Holdout · 88,581 paired transactions
+
+Use policy v1.1 at λ = 0. Intervals are 95% paired bootstrap estimates over 1,000 row resamples. CP@100 ranks card proxies. Logistic ranking uses raw scores. Monetary comparisons use the same label-conditional costs. Positive deltas indicate higher losses.
+
+| Model | PR-AUC [95% CI] | CP@100 | Loss USD | Δ vs v1.2 | A / R / B % | ECE | Brier |
+|---|---|---:|---:|---:|---|---:|---:|
+| Always-Approve | 0.034804 [0.033517, 0.035978] | 7% | 469,609.220 | +227,569.452 | 100.000 / 0.000 / 0.000 | 0.034804 | 0.034804 |
+| Logistic | 0.082349 [0.078323, 0.086597] | 36% | 279,862.016 | +37,822.248 | 81.014 / 18.049 / 0.937 | 0.005890 | 0.032873 |
+| v1.2 | 0.201642 [0.188655, 0.216031] | 76% | 242,039.768 | +0.000 | 80.490 / 18.801 / 0.709 | 0.004580 | 0.030527 |
+| v2.0 | 0.207288 [0.192396, 0.222052] | 79% | 243,470.814 | +1,431.046 | 80.667 / 18.540 / 0.792 | 0.005095 | 0.030647 |
+| v2.1 | 0.195022 [0.181847, 0.209161] | 74% | 245,574.894 | +3,535.126 | 81.836 / 17.287 / 0.877 | 0.003522 | 0.030667 |
+
+| Bias ratio / loss USD | < 25 | [25, 100) | [100, 500) | ≥ 500 |
+|---|---:|---:|---:|---:|
+| Always-Approve | 0.000000 / 8,014.900 | 0.000000 / 69,836.270 | 0.000000 / 194,906.720 | 0.000000 / 196,851.330 |
+| Logistic | 0.979432 / 8,014.900 | 1.083550 / 65,049.910 | 1.184962 / 140,992.536 | 1.208925 / 65,804.670 |
+| v1.2 | 0.986944 / 7,682.692 | 1.054435 / 58,341.422 | 1.294664 / 124,736.000 | 0.795506 / 51,279.654 |
+| v2.0 | 1.004136 / 7,560.300 | 1.048603 / 58,729.062 | 1.336959 / 124,931.786 | 0.805398 / 52,249.666 |
+| v2.1 | 0.894698 / 7,663.284 | 0.989389 / 58,860.958 | 1.225289 / 127,002.198 | 1.119126 / 52,048.454 |
+
+Above or at USD 500, the bias ratio crossed 1 and the absolute calibration gap narrowed. Loss still rose by USD 768.800 in this band. The 95% CI for PR-AUC gain over Logistic was [0.101539, 0.124180]. The gate requires all seven checks and strictly lower loss than USD 242,039.768. Paired mSPRT is reported separately. With savings defined as v1.2 less v2.1, mean savings were −0.039908 USD per transaction, p = 1.0, lower bound −0.308507 USD and verdict `KEEP_CHAMPION`.
+
+Validation export on 80,760 rows produced maximum absolute errors of 2.9784e-7 for LightGBM, 8.9407e-8 for XGBoost and 1.8064e-6 after calibration. On 1,000 individual calls inference p95 was 0.0449 ms and scalar calibration p95 was 0.0019 ms. TreeSHAP parity on 100 examples was exact with p95 0.37405 ms and LightGBM weight 1. The [service benchmarks](../03-performance/latency-benchmark-report.md) use the retained v2.0 evaluation model.
+
+## Historical WAVE_10 / PR-12
 
 ## v2.0.0 · Keep the incumbent
 

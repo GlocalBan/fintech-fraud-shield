@@ -209,12 +209,17 @@ class RedisOnlineStore:
             keys.append("{velocity}:review_queue")
             args.extend([*self.queue, int(decision == "REVIEW")])
         result = await self._script(keys=keys, args=args)
+        mask = int(result[17]) if read_only and check_projection else 0
         result[2] /= 100
         result[3] /= 100
         fields = dict(zip(self._columns, result[:11], strict=True))
         return {
             **({"_queue_lambda": float(result[16])} if read_only and self.queue is not None else {}),
-            **({"_card_week": result[14], "_email_day": result[15]} if check_projection else {}),
+            **(
+                {"_card_week": result[14], "_email_day": result[15], "_cap_mask": mask, "cap_hit": int(bool(mask))}
+                if check_projection
+                else {}
+            ),
             **fields,
             "card_amt_sum_24h": fields["card_amount_sum_24h"],
             "card_amt_mean_7d": float(result[11]),

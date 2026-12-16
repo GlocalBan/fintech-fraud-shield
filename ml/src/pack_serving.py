@@ -142,15 +142,38 @@ if __name__ == "__main__":
 
 
 def pack_v20(expected, selection, trees):
+    from ml.src.evaluate_v2_0 import BUNDLE, WORK, graph
+
+    return _pack_trees(expected, selection, trees, BUNDLE, WORK, lambda key: graph("ieee-cis", key))
+
+
+def pack_v21(expected):
+    from sklearn.isotonic import IsotonicRegression  # type: ignore[import-untyped]
+
+    from ml.src.calibrate_and_policy import Calibration
+    from ml.src.evaluate_v2_1 import BUNDLE, WORK, D, graph, prior, read_trees, verify
+
+    selection = verify(expected)
+    x, y, _, _, _, val, _, _ = prior.windows(D)
+    entries = {}
+    for key, model in read_trees(selection["chosen"]["gamma"]).items():
+        # Standalone roles use independent unweighted calibrators. The primary
+        # prediction uses the locked map fitted to the raw mixture.
+        iso = IsotonicRegression(out_of_bounds="clip").fit(prior.native(model, x[val]), y[val])
+        entries[key] = {"model": model, "cal": Calibration("isotonic", iso)}
+    return _pack_trees(expected, selection, entries, BUNDLE, WORK, graph)
+
+
+def _pack_trees(expected, selection, trees, bundle, work, graph_path):
     """Stage the selected candidate separately from the v1.2 production bundle."""
     from time import perf_counter_ns
 
-    from ml.src.evaluate_v2_0 import BUNDLE, ENCODERS, WORK, base, graph, windows
+    from ml.src.evaluate_v2_0 import ENCODERS, base, windows
     from ml.src.train_benchmark import feature_order
     from shared.feature_spec import SCHEMA_HASH
 
     data = "ieee-cis"
-    runtime = BUNDLE / "runtime"
+    runtime = bundle / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     x, _, _, _, train, val, _, _ = windows(data)
     rows = x[val[:1000]]
@@ -163,7 +186,7 @@ def pack_v20(expected, selection, trees):
     }
     config = {
         "weights": weights,
-        "maps": selection["maps"],
+        "maps": selection.get("maps", {}),
         "ivap": selection["ivap"],
         "method": chosen["method"],
         "delta": chosen["delta"],
@@ -193,15 +216,18 @@ def pack_v20(expected, selection, trees):
         release_v20={
             "primary": chosen["architecture"],
             "lock_sha256": expected,
-            "name": chosen["name"],
-            "gpu": selection["gpu"],
+            "name": chosen.get("name", chosen["architecture"] + "-" + chosen["method"]),
+            "gpu": selection.get("gpu"),
         },
     )
+    if "curve" in selection:
+        config["curve"] = selection["curve"]
+        meta["release_v21"] = {**meta.pop("release_v20"), "gamma": chosen["gamma"]}
     explainers = {}
     lean = {}
     for family, k in base.ROLES.items():
         entry = trees[k]
-        joblib.dump((entry["model"], entry["cal"]), WORK / f"{family}.joblib")
+        joblib.dump((entry["model"], entry["cal"]), work / f"{family}.joblib")
         explainer = shap.TreeExplainer(entry["model"], data=x[train[:8]], feature_perturbation="interventional")
         explainers[k] = tree_kernel(explainer)
         lean[k] = portable_calibration(entry["cal"])
@@ -209,16 +235,21 @@ def pack_v20(expected, selection, trees):
             explainers[k].shap_values(rows[:32]), explainer.shap_values(rows[:32]), atol=1e-7, rtol=0
         )
         if k == "champion":
-            joblib.dump(explainer, BUNDLE / "shap_explainer.joblib", compress=3)
-    for directory in (BUNDLE, runtime):
+            joblib.dump(explainer, bundle / "shap_explainer.joblib", compress=3)
+    for directory in (bundle, runtime):
         base.save_json(directory / "metadata.json", meta)
         for k in config["graphs"]:
-            shutil.copyfile(graph(data, k), directory / f"{k}.onnx")
-    joblib.dump({k: v["cal"] for k, v in trees.items()}, BUNDLE / "calibrator.joblib")
+            shutil.copyfile(graph_path(k), directory / f"{k}.onnx")
+    joblib.dump({k: v["cal"] for k, v in trees.items()}, bundle / "calibrator.joblib")
     joblib.dump(lean, runtime / "calibrator.joblib")
     joblib.dump(explainers, runtime / "shap_explainer.joblib", compress=3)
-    source, packed = Registry(BUNDLE), Registry(runtime)
+    source, packed = Registry(bundle), Registry(runtime)
     np.testing.assert_allclose(source.primary_scores(rows), packed.primary_scores(rows), rtol=0, atol=1e-10)
+    if "curve" in selection:
+        for key, entry in trees.items():
+            source.explainers[key] = shap.TreeExplainer(
+                entry["model"], data=x[train[:8]], feature_perturbation="interventional"
+            )
     times = []
     err = 0.0
     for row in rows[:100]:

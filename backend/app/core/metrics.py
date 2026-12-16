@@ -18,6 +18,8 @@ class ScoringMetrics:
             ("decision", "degraded"),
             registry=registry,
         )
+        self._decisions: dict[tuple[str, str], Counter] = {}
+        self._last_breaker = None
         self.duration = Histogram(
             "fraud_scoring_duration_seconds",
             "Wall time of successful scores",
@@ -44,9 +46,14 @@ class ScoringMetrics:
         )
 
     def record(self, result, degraded, audit, elapsed, state):
-        self.requests.labels(result["decision"], str(degraded).lower()).inc()
+        key = result["decision"], "true" if degraded else "false"
+        if key not in self._decisions:
+            self._decisions[key] = self.requests.labels(*key)
+        self._decisions[key].inc()
         self.duration.observe(elapsed)
-        self.breaker.set(STATES[state])
+        if state != self._last_breaker:
+            self.breaker.set(STATES[state])
+            self._last_breaker = state
         self.price.set(audit.get("queue_lambda", 0.0))
         if "venn_abers_width" in audit:
             self.width.observe(audit["venn_abers_width"])

@@ -169,7 +169,7 @@ def anomaly(x, train, y):
     return np.column_stack([x, error]), device
 
 
-def fit_arm(arm, x, y, train, *, cpu_only=False, monotone=None, max_delta_step=None):
+def fit_arm(arm, x, y, train, *, cpu_only=False, monotone=None, max_delta_step=None, sample_weight=None):
     from lightgbm import LGBMClassifier
 
     backend = "CPU"
@@ -242,7 +242,12 @@ def fit_arm(arm, x, y, train, *, cpu_only=False, monotone=None, max_delta_step=N
         if arm not in ("LightGBM", "XGBoost") or len(monotone) != tx.shape[1]:
             raise ValueError("Monotone constraints require a matching tree feature vector")
         model.set_params(monotone_constraints=tuple(monotone) if arm == "XGBoost" else list(monotone))
-    model.fit(tx, ty)
+    if sample_weight is not None:
+        if arm not in ("LightGBM", "XGBoost") or len(sample_weight) != len(train):
+            raise ValueError("Expected one training weight per tree input")
+        model.fit(tx, ty, sample_weight=sample_weight)
+    else:
+        model.fit(tx, ty)
     if arm == "XGBoost":
         backend = json.loads(model.get_booster().save_config())["learner"]["generic_param"]["device"]
         model.set_params(device="cpu")

@@ -182,3 +182,68 @@ class NeuralPath:
         # First path adds features left-to-right, second removes them in the same order.
         diff = np.diff(scores.astype(float))
         return ((diff[:n] - diff[n:]) / 2)[None, :]
+
+
+@dataclass(frozen=True)
+class Curve:
+    """Piecewise linear, constant outside the validation score range."""
+
+    x: list[float]
+    y: list[float]
+    offset: float
+
+    def __post_init__(self):
+        if not (
+            self.x
+            and len(self.x) == len(self.y)
+            and sorted(set(self.x)) == self.x
+            and sorted(self.y) == self.y
+            and all(0 <= v <= 1 for v in self.x + self.y)
+            and math.isfinite(self.offset)
+        ):
+            raise ValueError("Invalid calibration knots")
+
+    def scalar(self, score):
+        if not 0 <= score <= 1:
+            raise ValueError("Invalid probability")
+        j = bisect_right(self.x, score)
+        value = self.y[max(j - 1, 0)]
+        if 0 < j < len(self.x):
+            frac = (score - self.x[j - 1]) / (self.x[j] - self.x[j - 1])
+            value += frac * (self.y[j] - self.y[j - 1])
+        return min(1.0, max(0.0, value + self.offset))
+
+    def predict(self, score):
+        return np.clip(np.interp(score, self.x, self.y) + self.offset, 0, 1)
+
+
+@dataclass(frozen=True)
+class SliceMap:
+    pooled: Curve
+    low: Curve
+    high: Curve
+    strength: float
+
+    def __post_init__(self):
+        if not 0 <= self.strength <= 1:
+            raise ValueError("Invalid shrinkage coefficient")
+
+    @classmethod
+    def load(cls, params):
+        return cls(Curve(**params["pooled"]), Curve(**params["low"]), Curve(**params["high"]), params["strength"])
+
+    def scalar(self, score, amount, sliced):
+        point = self.pooled.scalar(score)
+        if not sliced:
+            return point
+        local = self.high if amount >= 500 else self.low
+        return point + self.strength * (local.scalar(score) - point)
+
+    def predict(self, scores, amounts, sliced):
+        if len(scores) == 1:
+            return np.array([self.scalar(float(scores[0]), float(amounts[0]), sliced)])
+        point = self.pooled.predict(scores)
+        if not sliced:
+            return point
+        local = np.where(amounts >= 500, self.high.predict(scores), self.low.predict(scores))
+        return point + self.strength * (local - point)

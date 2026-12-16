@@ -1,4 +1,21 @@
-# Learned patterns · WAVE_03 to WAVE_10
+# Learned patterns · WAVE_03 to WAVE_11
+
+## [LEARNED_PATTERN: Amount-Weighted-Tail-Overfit]
+
+### Amount-Weighted-Train-Unweighted-Calibration
+
+Normalize the capped log-amount weights on Train. Fit calibration on earlier unweighted Validation data and compare policies on a later embargoed window. This preserves the interpretation of a probability used in an amount-dependent loss. The two-slice fit moved the high-amount bias ratio from 0.795506 to 1.119126 relative to v1.2. High-amount loss still increased by USD 768.800. This reversal is consistent with sensitivity to the tail and temporal change. It does not prove a unique cause. Check all four slices and compare the locked winner on forward data. The [v2.1 model card](../04-ml-reports/model-card.md) records the hold.
+
+## [LEARNED_PATTERN: Profile-First-Coarse-Lock-Removal]
+
+### No-Coarse-Entity-Lock-In-Hot-Path
+
+For the [25-client profile](../03-performance/latency-benchmark-report.md), 24 clients waited on the same advisory lock. Requiring every card on a popular device or email domain to wait for unrelated commits dominates latency. Serialize per card because the read and subsequent committed projection span two Lua calls. Keep uniqueness in PostgreSQL, scope duplicate recovery to a SAVEPOINT and check for missing projection before scoring. Lua materializes committed edges atomically. The [concurrency test](../../tests/test_hot_path.py) pauses one leader and observes all 24 other cards finish on the same device and email key. A following transaction must see all 25 prior edges.
+
+A generated SQL alias can repeat the function name. Match a word boundary and opening parenthesis, then count invocations per statement and across the request. SQLAlchemy can also require explicit values for Python defaults inside a reused CTE. Generating the review UUID in PostgreSQL makes each case independent of statement reuse.
+
+The v2.0 SELECT included exact graph aggregation on every score. After PR-13, the normal SELECT checks cardinality, pending projection, rules and model revision. A cap signal and an incomplete or saturated range trigger the exact fallback. Other phases can take longer once requests run concurrently. Compare throughput, latency, degradation and durable projection counts together.
+
 
 ## WAVE_10 · Keep history semantics independent of storage limits
 

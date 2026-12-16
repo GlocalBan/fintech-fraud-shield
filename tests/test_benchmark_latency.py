@@ -73,6 +73,8 @@ def test_disk_fail_closed():
     from scripts.benchmark_latency import disk_ok, full_projection
 
     assert disk_ok([False] * 150, [False] * 150, 39)
+    assert disk_ok([False], [False], 69, 70)
+    assert not disk_ok([False], [False], 70, 70)
     assert not disk_ok([False], [True], 1)
     assert not disk_ok([True], [False], 2)
     assert not disk_ok([False], [False], 72)

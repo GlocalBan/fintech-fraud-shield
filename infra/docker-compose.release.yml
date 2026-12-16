@@ -64,7 +64,7 @@ services:
       PROMETHEUS_MULTIPROC_DIR: /tmp/fraud-metrics
       FRAUD_REQUIRE_ADMIN_TOKEN: "true"
       FRAUD_ADMIN_TOKEN: ${FRAUD_ADMIN_TOKEN:?Set FRAUD_ADMIN_TOKEN}
-    entrypoint: ["/bin/sh", "-ec", 'mkdir -p /tmp/fraud-metrics && exec "$$@"', "--"]
+    entrypoint: ["/bin/sh", "-ec", 'mkdir -p /tmp/fraud-metrics && rm -f /tmp/fraud-metrics/*.db && exec "$$@"', "--"]
     command: [uvicorn, "backend.app.main:create_app", --factory, --host, "0.0.0.0", --port, "8000", --no-access-log, --workers, "${FRAUD_UVICORN_WORKERS:-3}"]
     profiles: !reset []
     user: '10001:10001'

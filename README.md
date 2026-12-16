@@ -1,19 +1,22 @@
 # Fintech Fraud Shield
 
-**WAVE_10 · PR-12 · v2.0.0** · Feature contract `v2.0` · Policy `v1.1` · **HOLD_MODEL_PROMOTION**
+**WAVE_11 · PR-13 · v2.1.0** · Feature contract `v2.0` · Policy `v1.1` · **HOLD_MODEL_PROMOTION**
 
 Giữ Champion **DualONNX-1D v1.2.0** cùng ứng dụng và schema tương thích. Bundle v2 chạy trong môi trường đánh giá riêng. Không nạp bundle 12 cột vào runtime 16 cột. [ADR-006](docs/02-architecture/adr/ADR-006-v2-entity-graph-venn-abers-multiworker.md) mô tả cách vận hành và hoàn tác.
 
 Với cùng xác suất gian lận, duyệt một giao dịch 5 USD và một giao dịch 5.000 USD tạo ra mức rủi ro khác nhau. `POST /v1/scoring` ước lượng xác suất, tính chi phí kỳ vọng của `APPROVE`, `REVIEW` và `BLOCK`, rồi áp dụng các rule và ngưỡng bảo vệ vận hành. PR-AUC đo khả năng xếp hạng. Quyết định triển khai còn phụ thuộc tổn thất, chất lượng hiệu chỉnh và năng lực xử lý hồ sơ.
 
-| IEEE-CIS và vận hành | v1.2.0 | v2.0.0 |
-|---|---:|---:|
-| PR-AUC trên 88,581 giao dịch | 0.201642 | 0.207288 |
-| Card Precision@100 | 76% | 79% |
-| Loss mô phỏng theo v1.1 | 242,039.768 USD | 243,470.814 USD |
-| Bias Ratio nhóm ≥ 500 USD | 0.795506 | 0.805398 |
-| Disk-WAL, 50 client, RPS | 84.377 | 63.011 |
-| Kết nối DB cao nhất / trần | 40/40 | 53/72 |
+| IEEE-CIS và vận hành | v1.2.0 | v2.0.0 | v2.1.0 |
+|---|---:|---:|---:|
+| PR-AUC trên 88,581 giao dịch | 0.201642 | 0.207288 | 0.195022 |
+| Card Precision@100 | 76% | 79% | 74% |
+| Loss mô phỏng theo v1.1 (USD) | 242,039.768 | 243,470.814 | 245,574.894 |
+| Bias Ratio nhóm ≥ 500 USD | 0.795506 | 0.805398 | 1.119126 |
+| Disk-WAL, 25 client, RPS | 93.985 | 69.474 | 264.136 |
+| Disk-WAL, 50 client, RPS | 84.377 | 63.011 | 226.466 |
+| Kết nối DB cao nhất / trần | 40/40 | 53/72 | 52/72 |
+
+Kết quả ML v2.1 thuộc ứng viên mới. Benchmark dịch vụ v2.1 vẫn dùng LightGBM-1D của môi trường đánh giá v2.0.
 
 Các số tiền là kết quả mô phỏng trên nhãn đã quan sát, chưa phải khoản thu hồi được xác nhận trong vận hành. [Model card](docs/04-ml-reports/model-card.md) và [báo cáo độ trễ](docs/03-performance/latency-benchmark-report.md) mô tả cách đo.
 
@@ -33,7 +36,7 @@ flowchart TB
     end
     subgraph API["FastAPI · mục tiêu p95 tuần tự dưới 40 ms"]
         direction LR
-        A["POST /v1/scoring"] --> K["Idempotency-Key và khóa thẻ, thiết bị, nhóm email"]
+        A["POST /v1/scoring"] --> K["Idempotency-Key và khóa theo thẻ"]
         K --> R["Redis Lua · feature và giá hàng đợi"]
         R --> P["ONNX Runtime CPU và calibration"]
         P --> F["Policy và Rule Engine"]
@@ -85,6 +88,7 @@ fintech-fraud-shield/
 │       ├── train_tabresnet_gpu.py   [4] PyTorch CUDA và xuất ONNX
 │       ├── graph_data.py            [3] Chuẩn bị dữ liệu trước Holdout
 │       ├── venn_abers.py            [5] Hiệu chỉnh khoảng bất định
+│       ├── evaluate_v2_1.py         [4, 5] Trọng số Train và hiệu chuẩn Validation
 │       ├── evaluate_v2_0.py         [5] Calibration, khóa lựa chọn và chấm Holdout
 │       ├── pack_serving.py          [5, 6] Đóng gói model và explainer
 │       ├── drift_monitor.py         [7] Theo dõi drift và replay
@@ -114,11 +118,17 @@ Chia theo thời gian tại mốc 70% và 85%, giữ các giao dịch cùng time
 
 DuckDB offline và Redis Lua online cùng dùng lịch sử `[t-W, t)`. Event ở biên trái được tính, event cùng thời điểm hoặc đến sau bị loại. [Test temporal leakage](tests/test_temporal_leakage.py) thay đổi dữ liệu tương lai và thêm giao dịch cùng thời điểm. [Test parity](tests/test_online_offline_parity.py) đối chiếu feature với sai số dưới `1e-6`.
 
-[Feature contract v2.0](contracts/feature-contract.json) giữ thứ tự 12 cột cũ, thêm `distinct_devices_per_card_7d`, `distinct_cards_per_email_24h`, `distinct_cards_per_device_1h` và `distinct_email_keys_per_card_7d`. Giữ `device_tx_count_1h`. Tên `distinct_cards_per_device_24h` trỏ đến `device_distinct_cards_24h`. Khóa email ghép domain ASCII đã cắt khoảng trắng và chuyển về chữ thường với `addr1`. Thiếu một trong hai thì bỏ qua liên kết. Mỗi ZSET chứa tối đa 500 giao dịch. Khi chạm trần, scoring lấy số đếm chính xác từ truy vấn khôi phục SQL. Luồng bình thường vẫn dùng hai lần EVALSHA. Registry từ chối bundle sai schema trước inference và API trả `503`.
+[Feature contract v2.0](contracts/feature-contract.json) giữ thứ tự 12 cột cũ, thêm `distinct_devices_per_card_7d`, `distinct_cards_per_email_24h`, `distinct_cards_per_device_1h` và `distinct_email_keys_per_card_7d`. Giữ `device_tx_count_1h`. Tên `distinct_cards_per_device_24h` trỏ đến `device_distinct_cards_24h`. Khóa email ghép domain ASCII đã cắt khoảng trắng và chuyển về chữ thường với `addr1`. Thiếu một trong hai thì bỏ qua liên kết. Mỗi ZSET chứa tối đa 500 giao dịch. Lua trả cờ `cap_hit` khi một ZSET đủ 500 cạnh. Chỉ truy vấn tổng hợp SQL khi có cờ và lịch sử cần được bổ sung. Luồng bình thường vẫn dùng hai lần EVALSHA. Registry từ chối bundle sai schema trước inference và API trả `503`.
 
 ```text
 0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140
 ```
+
+## WAVE_11 · Quyết định phát hành
+
+Trong 90 cấu hình, LightGBM với γ = 1.5 và `unweighted_2slice` đạt loss Validation thấp nhất. Trọng số theo số tiền chỉ áp dụng cho Train. Hiệu chuẩn dùng Validation không trọng số. Trên Holdout, ứng viên đạt 7/7 gate nhưng loss tăng **3,535.126 USD** so với Champion. mSPRT báo riêng p = 1.0 và cận dưới −0.308507 USD/giao dịch. Giữ `HOLD_MODEL_PROMOTION` và tập tham chiếu drift hiện có.
+
+Scoring dùng ràng buộc duy nhất để phân xử request trùng, `SAVEPOINT` cho nhánh replay và một advisory lock theo thẻ để giữ thứ tự lịch sử. Không còn khóa theo thiết bị hay nhóm email. Khi giao dịch đầu giữ mở, 24/24 thẻ khác cùng thiết bị và gmail.com đã hoàn tất. Đường thường dùng 4 câu SQL và 2 EVALSHA. Chi tiết có trong [kiểm thử đồng thời](tests/test_hot_path.py).
 
 ## WAVE_10 · Kết quả chọn model
 
@@ -178,16 +188,16 @@ Xem [công thức và điều kiện áp dụng](docs/02-architecture/learned-pa
 
 ## SLA, tải đồng thời và độ bền
 
-**Release v2.0** chạy mặc định 3 Uvicorn worker. Mỗi worker có pool 12 và overflow 12. Cấu hình từ chối tổng ngân sách trên 80. Backend chiếm 380,428,804 byte và worker streaming chiếm 432,523,413 byte. Cả hai dùng UID 10001, root filesystem chỉ đọc và không bind-mount.
+**Release v2.1** chạy mặc định 3 Uvicorn worker. Mỗi worker có pool 12 và overflow 12. Cấu hình từ chối tổng ngân sách trên 80. Backend chiếm 380,434,931 byte và worker streaming chiếm 432,523,413 byte. Cả hai dùng UID 10001, root filesystem chỉ đọc và không bind-mount.
 
 | Kiểm chứng | Kết quả |
 |---|---|
-| HTTP trong container và ASGI trên host | 18/18 đạt ngưỡng tuần tự 40 ms. p95 cao nhất lần lượt 26.507 và 38.139 ms |
+| HTTP trong container và ASGI trên host | 18/18 đạt ngưỡng tuần tự 40 ms. p95 cao nhất lần lượt 16.753 và 28.609 ms |
 | PostgreSQL trên volume với fsync và synchronous_commit bật | 0 lỗi và 0 degraded ở từng mức 1, 10, 25, 50 client. 680/680 projection và shadow, không trùng ID hoặc key |
 | Redis stop/start | Bốn giao dịch 250 USD đều trả HTTP 200 REVIEW ở chế độ degraded. Sau phục hồi, header về false |
-| `GET /metrics` | HTTP 200. MultiProcessCollector gộp ba worker qua `/tmp/fraud-metrics`, khớp 680 request, mẫu latency và độ rộng khoảng trong bài Disk-WAL |
+| `GET /metrics` | HTTP 200. MultiProcessCollector gộp ba worker qua `/tmp/fraud-metrics`, khớp 680 mẫu cho mỗi chỉ số trong Disk-WAL và 990 trong Release HTTP |
 
-[Báo cáo benchmark](docs/03-performance/latency-benchmark-report.md) ghi lại từng lần đo. Ở 50 client, p95 lên đến 991.038 ms. Không áp dụng SLA tuần tự cho tải đồng thời.
+[Báo cáo benchmark](docs/03-performance/latency-benchmark-report.md) ghi lại từng lần đo. Ở 50 client, p95 giảm từ 991.038 xuống 298.785 ms. Không áp dụng SLA tuần tự cho tải đồng thời.
 
 ## Quickstart và tái lập
 
@@ -227,6 +237,8 @@ uv run --locked --all-groups python -m ml.src.drift_monitor --replay
 Bước `score` gọi `pack_v20`. Kết quả nằm tại `ml/data/processed/v20/`. Host mặc định đọc `ml/artifacts/v20/`. Docker chỉ cần `ml/artifacts/v20/runtime/` và đặt `MODEL_ARTIFACTS_DIR` trong image. Replay dùng lại dự đoán đã lưu. Không xóa `score.started` để chấm lại.
 
 </details>
+
+Bộ test v2.1 cần có bằng chứng Validation đã khóa trong `ml/data/processed/v21/`. Với thí nghiệm mới, chạy lần lượt các bước `train`, `lock`, `validate <SHA256>` của `python -m ml.src.evaluate_v2_1` sau khi có dữ liệu phát triển và bộ đối chứng v2.0. Bước `score <SHA256>` chỉ dành cho một lượt Holdout mới. Giữ nguyên receipt và kết quả đã chấm.
 
 ### 2. Chạy bộ test và benchmark
 
@@ -320,9 +332,9 @@ Lệnh in JSON gồm `n`, `mean_savings`, `log_lambda`, `p_value`, `lower_bound`
 
 | Giới hạn hiện tại | Hướng kiểm chứng tiếp theo |
 |---|---|
-| Bias Ratio ≥ 500 USD đạt 0.805398 nhưng loss nhóm này tăng 970.012 USD | Kiểm tra trên cohort mới với nhãn trưởng thành |
+| Bias Ratio ≥ 500 USD đạt 1.119126 nhưng loss nhóm này tăng 768.800 USD so với v1.2 | Kiểm tra trên cohort mới với nhãn trưởng thành |
 | ULB chưa qua kiểm định PR-AUC so với Logistic | Duy trì benchmark riêng và tiếp tục thu thập nhãn |
-| Ba worker không chạm trần pool nhưng RPS giảm so với một worker ở cả bốn mức tải | Đo thời gian chờ khóa với nhiều mức tập trung của khóa email, thẻ và thiết bị |
+| Đợt đo ngắn dùng thẻ mới và cùng timestamp | Kiểm chứng tải kéo dài với thẻ lặp lại và lịch sử gần hoặc vượt 500 giao dịch |
 
 ## Tài liệu và hợp đồng
 

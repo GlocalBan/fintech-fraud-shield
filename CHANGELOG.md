@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### PR-13 · WAVE_11 · v2.1.0 · Scoring concurrency and calibration
+
+- Retain the v1.2.0 production Champion. The [locked candidate](docs/04-ml-reports/model-card.md) passed all seven component checks and raised realized loss by USD 3,535.126. Paired mSPRT reported KEEP_CHAMPION. The v2.0 evaluation bundle and its drift reference remain unchanged.
+- Remove shared device and email advisory locks. Keep one card lock, replay duplicates under a SAVEPOINT and query exact overflow aggregates only on a Redis capacity signal. Reuse parameterized statements, generate review UUIDs in PostgreSQL and clear the metrics shards before starting workers.
+- Keep three workers with a 72-connection budget. The final [disk run](docs/03-performance/latency-benchmark-report.md) reached 264.136 RPS at 25 clients and 226.466 at 50. All 680 projections and shadows completed. The two-worker trial missed two projections. All 18 sequential p95 checks passed.
+
 ### PR-12 · WAVE_10 · v2.0.0 · Entity history and multi-worker serving
 
 - Extend the feature vector to 16 columns and reject v1 bundles. Use bounded transaction edges, exact distinct counts and committed aggregates at saturation. Preserve policy v1.1, OpenAPI and the six migrations.
