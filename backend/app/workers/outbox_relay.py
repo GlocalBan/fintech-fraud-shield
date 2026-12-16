@@ -18,7 +18,13 @@ async def claim(db, limit: int, lease_ttl_seconds: int):
         raise ValueError("Expected batch size 1..500 and positive TTL")
     token = uuid4().hex
     stmt = (
-        select(ScoringOutbox.transaction_id, Transaction.card_uid, ScoringOutbox.payload)
+        select(
+            ScoringOutbox.transaction_id,
+            Transaction.card_uid,
+            ScoringOutbox.payload,
+            ScoringOutbox.queue_lambda,
+            ScoringOutbox.effective_review_ops_cost,
+        )
         .join(Transaction, Transaction.id == ScoringOutbox.transaction_id)
         .where(
             ~ScoringOutbox.published, or_(ScoringOutbox.lease_until.is_(None), ScoringOutbox.lease_until <= func.now())
@@ -61,9 +67,10 @@ async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60
     acked_ids = []
     try:
         async with asyncio.timeout(lease_ttl_seconds):
-            for uid, card_uid, payload in rows:
+            for uid, card_uid, payload, queue_lambda, review_cost in rows:
                 event = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow")}
                 event["event_id"] = str(uid)
+                event["metadata"] = {"queue_lambda": queue_lambda, "effective_review_ops_cost": review_cost}
                 await producer.send_and_wait(
                     TOPIC,
                     key=card_uid.encode("utf-8"),

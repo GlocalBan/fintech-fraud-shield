@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import ModelVersion, RiskRule
 from backend.app.ml.serving import ROLES
-from shared.decision_policy import SPEC, evaluate_decision
+from shared.decision_policy import POLICY, SPEC, evaluate_decision
 from shared.feature_spec import ROOT, SCHEMA_HASH
 
 MACHINES = {
@@ -17,12 +17,17 @@ MACHINES = {
 }
 
 
-def policy_audit(prob, amount, rule):
-    decision = evaluate_decision(prob, amount)
+def policy_audit(prob, amount, rule, queue_lambda=0.0, guard=None):
+    decision = evaluate_decision(prob, amount, lambda_queue_penalty=queue_lambda)
+    action = rule["action"] if rule else decision.action
     return {
         "policy_version": SPEC["policy_version"],
         "model_action": decision.action,
-        "action": rule["action"] if rule else decision.action,
+        "action": "REVIEW" if guard and action == "APPROVE" else action,
+        "queue_lambda": queue_lambda,
+        "effective_review_ops_cost": POLICY.review_ops_cost + queue_lambda,
+        "guard": guard,
+        "rule_action": rule["action"] if rule else None,
         "rule_id": rule["rule_id"] if rule else None,
         "expected_losses": decision.expected_losses,
         "effective_breakpoints": decision.effective_breakpoints,

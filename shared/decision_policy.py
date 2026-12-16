@@ -54,9 +54,11 @@ SPEC = json.loads((Path(__file__).resolve().parents[1] / "contracts/decision-pol
 POLICY = validate_policy(SPEC)
 
 
-def _terms(p, amount, policy):
+def _terms(p, amount, policy, lambda_queue_penalty=0.0):
+    if not math.isfinite(lambda_queue_penalty) or lambda_queue_penalty < 0:
+        raise ValueError("Expected a finite non-negative queue penalty")
     exposure = policy.fn_loss_multiplier * amount
-    ops, friction = policy.review_ops_cost, policy.review_fp_friction_cost
+    ops, friction = policy.review_ops_cost + lambda_queue_penalty, policy.review_fp_friction_cost
     block, miss = policy.block_fp_cost, policy.review_miss_rate
     losses = (p * exposure, ops + friction * (1 - p) + miss * p * exposure, block * (1 - p))
     limits = (
@@ -65,14 +67,26 @@ def _terms(p, amount, policy):
         block / (block + exposure),
     )
     # The lower envelope skips REVIEW at and below the triple intersection.
-    viable = exposure > ops * block / ((1 - miss) * block - friction - ops)
+    slope = (1 - miss) * block - friction - ops
+    viable = (exposure > ops * block / slope) if slope > 0 else False
     return losses, limits, viable
 
 
-def evaluate_decision(prob: float, amount_usd: float, policy: DecisionPolicyV11 = POLICY) -> Decision:
+def effective_breakpoints(
+    amount_usd: float, policy: DecisionPolicyV11 = POLICY, lambda_queue_penalty: float = 0.0
+) -> tuple[float, float, float]:
+    """Pairwise intersections in order: review/approve, block/review, block/approve."""
+    if not 0 <= amount_usd < math.inf:
+        raise ValueError("Invalid USD amount")
+    return _terms(0.0, amount_usd, policy, lambda_queue_penalty)[1]
+
+
+def evaluate_decision(
+    prob: float, amount_usd: float, policy: DecisionPolicyV11 = POLICY, lambda_queue_penalty: float = 0.0
+) -> Decision:
     if not (0 <= prob <= 1 and 0 <= amount_usd < math.inf):
         raise ValueError("Invalid probability or USD amount")
-    losses, limits, viable = _terms(prob, amount_usd, policy)
+    losses, limits, viable = _terms(prob, amount_usd, policy, lambda_queue_penalty)
     review, block, direct = limits
     if prob >= (block if viable else direct):
         action = "BLOCK"

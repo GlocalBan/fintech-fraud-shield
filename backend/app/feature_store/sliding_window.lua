@@ -4,6 +4,19 @@ local tx, card, device = ARGV[1], ARGV[2], ARGV[3]
 local now, current = tonumber(ARGV[4]), tonumber(ARGV[5])
 local hour, day, week = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8])
 local floor_usd, read_only = tonumber(ARGV[9]), ARGV[10] == '1'
+-- KEYS[4] is present for a scoring probe or the projection of a committed
+-- action. History-only backfill has no queue side effects.
+local price, ewma, target, step, cap
+if KEYS[4] then
+    target, step, cap = tonumber(ARGV[11]), tonumber(ARGV[12]), tonumber(ARGV[13])
+    local state = redis.call('HMGET', KEYS[4], 'lambda', 'ewma')
+    price = math.min(cap, math.max(0, tonumber(state[1]) or 0))
+    ewma = tonumber(state[2]) or 0
+end
+local function reply(snapshot)
+    if KEYS[4] and read_only then snapshot[11] = string.format('%.17g', price) end
+    return snapshot
+end
 local fingerprint = table.concat({card, device, ARGV[4], ARGV[5]}, '|')
 local receipt = redis.call('GET', KEYS[3])
 if receipt then
@@ -12,7 +25,7 @@ if receipt then
     if saved[1] ~= fingerprint then
         return redis.error_reply('ERR conflicting external_tx_id')
     end
-    return saved[2]
+    return reply(saved[2])
 end
 
 -- Lua's default number-to-string conversion loses low digits of epoch microseconds.
@@ -81,7 +94,14 @@ if not read_only then
     end
     ingest(KEYS[1], ARGV[5])
     if device ~= '' then ingest(KEYS[2], card) end
+    if KEYS[4] then
+        -- Lua runs atomically. Use the latest price at projection, never the stale read snapshot.
+        ewma = 0.9 * ewma + 0.1 * tonumber(ARGV[14])
+        local next_price = math.min(cap, math.max(0, price + step * (ewma - target)))
+        redis.call('HSET', KEYS[4], 'ewma', string.format('%.17g', ewma),
+                   'lambda', string.format('%.17g', next_price))
+    end
     redis.call('SET', KEYS[3], cmsgpack.pack({fingerprint, result}), 'EX', ttl)
 end
 
-return result
+return reply(result)

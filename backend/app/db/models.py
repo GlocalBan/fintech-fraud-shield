@@ -69,9 +69,22 @@ class Transaction(Base):
     features: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
 
-class FraudPrediction(Base):
+class QueueSnapshot:
+    queue_lambda: Mapped[float] = mapped_column(server_default=text("0.0"))
+    effective_review_ops_cost: Mapped[float] = mapped_column(server_default=text("4.0"))
+
+
+def queue_constraint(table):
+    return CheckConstraint(
+        "queue_lambda >= 0 AND queue_lambda < 'Infinity'::float8 AND effective_review_ops_cost = 4.0 + queue_lambda",
+        name=f"ck_{table}_queue_cost",
+    )
+
+
+class FraudPrediction(QueueSnapshot, Base):
     __tablename__ = "fraud_predictions"
     __table_args__ = (
+        queue_constraint(__tablename__),
         CheckConstraint("calibrated_prob BETWEEN 0 AND 1", name="ck_fraud_probability"),
         CheckConstraint("decision IN ('APPROVE', 'REVIEW', 'BLOCK')", name="ck_fraud_decision"),
         CheckConstraint("latency_ms > 0 AND latency_ms < 'Infinity'::float8", name="ck_fraud_latency"),
@@ -139,9 +152,10 @@ class ConsumedScoringEvent(Base):
     label_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class ScoringOutbox(Base):
+class ScoringOutbox(QueueSnapshot, Base):
     __tablename__ = "scoring_outbox"
     __table_args__ = (
+        queue_constraint(__tablename__),
         Index("ix_scoring_pending", "transaction_id", postgresql_where=text("NOT projected")),
         Index(
             "ix_scoring_lease", "lease_until", "created_at", "transaction_id", postgresql_where=text("NOT published")

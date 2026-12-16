@@ -15,8 +15,15 @@ from backend.app.workers import TOPIC, database, run_worker
 from shared.feature_spec import SCHEMA_HASH
 
 
+class QueueMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    queue_lambda: float = Field(strict=True, ge=0)
+    effective_review_ops_cost: float = Field(strict=True, ge=4)
+
+
 class ScoredEvent(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    metadata: QueueMetadata | None = None
     event_id: UUID
     transaction_id: UUID
     model_version: str = Field(min_length=1, max_length=128)
@@ -33,7 +40,11 @@ async def persist(db, payload) -> None:
     async with db.transaction() as session:
         await session.execute(
             insert(ConsumedScoringEvent)
-            .values(event_id=event.event_id, transaction_id=event.transaction_id, payload=event.model_dump(mode="json"))
+            .values(
+                event_id=event.event_id,
+                transaction_id=event.transaction_id,
+                payload=event.model_dump(mode="json", exclude_none=True),
+            )
             # Either unique index can win a concurrent speculative insertion.
             .on_conflict_do_nothing()
         )

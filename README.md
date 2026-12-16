@@ -1,6 +1,6 @@
 # Fintech Fraud Shield
 
-**Quyết định chống gian lận theo chi phí của từng giao dịch** · Model `v1.2.0` · Policy `v1.1` · Tài liệu `v1.2.1`
+**Quyết định chống gian lận theo chi phí của từng giao dịch** · Model `v1.2.0` · Policy `v1.1` · Closed-loop MLOps `v1.3.0` (PR-11)
 
 Với cùng xác suất gian lận, duyệt một giao dịch 5 USD và một giao dịch 5.000 USD tạo ra mức rủi ro khác nhau. `POST /v1/scoring` ước lượng xác suất, tính chi phí kỳ vọng của `APPROVE`, `REVIEW` và `BLOCK`, rồi áp dụng các rule và ngưỡng bảo vệ vận hành. PR-AUC đo khả năng xếp hạng. Quyết định triển khai còn phụ thuộc tổn thất, chất lượng hiệu chỉnh và năng lực xử lý hồ sơ.
 
@@ -31,13 +31,13 @@ flowchart TB
     subgraph API["FastAPI · mục tiêu p95 tuần tự dưới 40 ms"]
         direction LR
         A["POST /v1/scoring"] --> K["Idempotency-Key và khóa thẻ, thiết bị"]
-        K --> R["Redis Lua · EVALSHA"]
+        K --> R["Redis Lua · feature và giá hàng đợi"]
         R --> P["ONNX Runtime CPU và calibration"]
         P --> F["Policy và Rule Engine"]
         F -->|REVIEW hoặc BLOCK| X["TreeSHAP tổng hợp"]
         F -->|APPROVE| Q["PostgreSQL · COMMIT"]
         X --> Q
-        Q --> J["Projection Redis và xác nhận SQL"]
+        Q --> J["Projection Redis, cập nhật giá và xác nhận SQL"]
         J --> O["Phản hồi API"]
     end
     B --> P
@@ -56,6 +56,10 @@ flowchart TB
     end
     N --> Z
     D -.-> Z
+    N --> G["OT và nhãn đến trễ"]
+    G -.-> U1["Cohort huấn luyện có trọng số"]
+    G --> SE["mSPRT · chỉ khuyến nghị"]
+    S --> SE
 ```
 
 - **Giao dịch và retry.** Mỗi task sở hữu một `AsyncSession`. PostgreSQL ràng buộc duy nhất trên `Idempotency-Key` và `external_tx_id`. Cùng key và cùng nội dung trả lại kết quả đã lưu. Xung đột trả `409`. Giao dịch, dự đoán, hồ sơ cần xử lý và outbox commit cùng nhau.
@@ -78,7 +82,9 @@ fintech-fraud-shield/
 │       ├── train_tabresnet_gpu.py   [4] PyTorch CUDA và xuất ONNX
 │       ├── evaluate_v1_2.py         [5] Calibration, khóa lựa chọn và chấm Holdout
 │       ├── pack_serving.py          [5, 6] Đóng gói model và explainer
-│       └── drift_monitor.py         [7] Theo dõi drift và replay
+│       ├── drift_monitor.py         [7] Theo dõi drift và replay
+│       ├── label_maturity.py        [7] Cohort theo OT và PSMT
+│       └── shadow_msprt.py          [7] So sánh loss tuần tự theo cặp
 ├── backend/app/
 │   ├── feature_store/     [3, 6] Redis Lua và circuit breaker
 │   ├── ml/                [6] Registry, ONNX Runtime và attribution
@@ -134,7 +140,34 @@ Hiệu chỉnh 2D dùng logit, `log1p(amount)` và tương tác giữa hai biế
 
 **DualONNX-1D** đứng đầu Validation, vượt đủ bảy điều kiện và cải thiện cả loss lẫn độ lệch bias so với rc1. API kết hợp 60% LightGBM isotonic và 40% XGBoost sigmoid, cả hai fit với trọng số căn bậc hai của số tiền. Paired bootstrap 1,000 lần cho khoảng tin cậy 95% của chênh lệch PR-AUC so với Logistic là `[0.107910, 0.131791]`. Các lần phát triển trước đã dùng cùng Holdout, nên cần kiểm chứng thêm trên dữ liệu mới.
 
+## WAVE_09 · Điều tiết REVIEW và phản hồi nhãn
+
+**Chi phí hàng đợi.** Với xác suất p, số tiền A và giá hàng đợi λ, policy tính `L_review = 4 + λ + (1 − p) + 0.2pA`. Khi λ tăng, khoảng REVIEW thu hẹp ở cả hai đầu. Lua đọc λ cùng feature và sau commit cập nhật EWMA của quyết định cuối cùng trong lần projection hiện có. Mục tiêu là tỷ lệ dài hạn. Rule bắt buộc REVIEW và nhiều request đồng thời vẫn có thể làm tỷ lệ vượt mục tiêu.
+
+| Biến môi trường backend | Mặc định | Tác dụng |
+|---|---:|---|
+| `FRAUD_QUEUE_CONTROLLER_ENABLED` | `true` | Tắt để dùng λ = 0 |
+| `FRAUD_QUEUE_TARGET_REVIEW_RATE` | `0.20` | Mục tiêu theo `max_review_rate_holdout` |
+| `FRAUD_QUEUE_LAMBDA_STEP` | `0.25` | Bước điều chỉnh theo chênh lệch giữa EWMA và mục tiêu |
+| `FRAUD_QUEUE_LAMBDA_MAX` | `15.0` | Trần λ tính bằng USD |
+
+Migration `0006` ghi `queue_lambda` và `effective_review_ops_cost` vào `fraud_predictions` và `scoring_outbox`. Relay chuyển hai giá trị trong `metadata`. Khi circuit breaker OPEN, λ = 0 và chi phí xử lý là 4 USD. Muốn tái lập quyết định, dùng giá đã lưu cùng xác suất và số tiền, rồi áp dụng lại rule và guard tại thời điểm chấm.
+
+**Tập huấn luyện.** [Bộ tạo cohort](ml/src/label_maturity.py) tính tuổi từ `transactions.tx_timestamp` (OT), dùng snapshot feature gốc và chỉ nhận nhãn đã quan sát ở thời điểm cắt. Với PSMT mặc định 30 ngày, `strict_cohort` chờ đủ tuổi cho cả hai lớp. `inverse_maturity_weighted` nhận thêm ca dương sớm nếu có ca dương trưởng thành để ước lượng CDF độ trễ. Mẫu âm trưởng thành giữ trọng số 1. Tổng trọng số dương được phân bổ lại để tỷ lệ gian lận bằng đúng tỷ lệ của cohort trưởng thành. Khi huấn luyện phải truyền cả trọng số mẫu.
+
+**Đánh giá shadow.** [mSPRT](ml/src/shadow_msprt.py) so sánh loss v1.1 của cùng giao dịch, cố định nhãn tại OT + PSMT. λ chỉ tác động lên hành động được chọn. Mặc định, `PROMOTE_READY` cần ít nhất 50 cặp, p-value < 0.05 và cận dưới 95% của khoản tiết kiệm trung bình > 0 USD. Kết quả chỉ là khuyến nghị. Admin quyết định qua `POST /v1/models/{version}/promote`.
+
+| Kiểm chứng trên dữ liệu mô phỏng | Kết quả |
+|---|---|
+| 160 giao dịch 100 USD, p = 0.065, không có rule ghi đè | REVIEW từ 100% khi λ = 0 xuống 19% ở 100 giao dịch cuối. Replay khớp 160/160, mỗi request đã làm nóng dùng 4 SQL và 2 EVALSHA |
+| 6,000 giao dịch có nhãn trễ, dùng tỷ lệ ước lượng để ra quyết định trên 1,000 giao dịch tiếp theo | Gán âm ngay cho nhãn thiếu cho tỷ lệ 5.9833% và loss 8,000 USD. Cả hai chế độ đạt 8% và loss 6,520 USD, không có mẫu âm chưa trưởng thành |
+| 200 luồng cho mỗi giả thuyết, 20 lần xem mỗi luồng | Khi lợi ích kỳ vọng bằng 0, mSPRT báo sẵn sàng 3/200 lần so với 42/200 của t-test lặp. Với lợi ích 1.50 USD/giao dịch, mSPRT phát hiện 200/200 |
+
+Xem [công thức và điều kiện áp dụng](docs/02-architecture/learned-patterns.md) cùng [thiết kế mô phỏng](docs/04-ml-reports/model-card.md). PR-11 giữ nguyên model v1.2.0 và kết quả Holdout đã khóa.
+
 ## SLA, tải đồng thời và độ bền
+
+**v1.3.0 · Release HTTP.** Cả 9 phép đo tuần tự đều đạt ngưỡng 40 ms. p95 cao nhất là **17.699 ms**. Outbox, projection và shadow đều ghi nhận 990/990 giao dịch tính cả warmup. Backend chiếm 380,982,369 byte và worker chiếm 433,142,696 byte. Số liệu ASGI và Disk-WAL dưới đây thuộc đợt đo v1.2.0.
 
 [Benchmark v1.2.0](docs/03-performance/latency-benchmark-report.md) đo thời gian phía client. Mỗi tổ hợp topology và quyết định chạy ba lần, mỗi lần 10 warmup và 100 mẫu. Ngưỡng 40 ms áp dụng cho bài đo tuần tự.
 
@@ -212,7 +245,7 @@ Kết quả nghiên cứu nằm trong `ml/data/processed/`. Bundle đóng gói t
 
 </details>
 
-### 2. Chạy 129 test và benchmark
+### 2. Chạy 138 test và benchmark
 
 ```powershell
 uv run --locked --all-groups pytest -v tests/ --tb=short
@@ -287,13 +320,26 @@ uv run --locked --all-groups python -m ml.src.drift_monitor --replay
 uv run --locked --all-groups python -m ml.src.drift_monitor
 ```
 
+### 5. Đánh giá một cặp shadow
+
+Chạy trong môi trường ML có quyền đọc PostgreSQL qua `FRAUD_DATABASE_URL`. Chọn trước một cặp version từ `GET /v1/models` và cố định cấu hình kiểm định. Ví dụ sau lấy mốc UTC lúc chạy.
+
+```powershell
+$champion = Read-Host "Version Champion"
+$challenger = Read-Host "Version Challenger"
+$cutoff = [DateTimeOffset]::UtcNow.ToString("o")
+uv run --locked --all-groups python -m ml.src.shadow_msprt --champion $champion --challenger $challenger --reference-time $cutoff
+```
+
+Lệnh in JSON gồm `n`, `mean_savings`, `log_lambda`, `p_value`, `lower_bound` và `verdict`. Cần giữ nguyên các cặp và nhãn đã tính ở lần xem trước. Trong job huấn luyện bất đồng bộ, gọi `await load_dataset(db, reference_time, mode="inverse_maturity_weighted")` từ `ml.src.label_maturity` với mốc có múi giờ. Mặc định hàm dùng `strict_cohort`.
+
 ## Giới hạn và lộ trình đề xuất
 
 | Giới hạn hiện tại | Hướng kiểm chứng tiếp theo |
 |---|---|
-| Nhóm ≥ $500 có Bias Ratio **0.7955**. Xác suất trung bình thấp hơn tỷ lệ quan sát 20.45%, loss riêng tăng $350.99 so với rc1 | **v1.3.0** · Kiểm tra lại hiệu chỉnh trên cửa sổ mới và đối soát nhãn đến trễ bằng OT/PSMT |
-| ULB **HOLD**. Không ứng viên nào có cận dưới CI 95% của ΔPR-AUC so với Logistic lớn hơn 0 | **v1.3.0** · Theo dõi shadow với nhãn trưởng thành, đánh giá mSPRT trước khi đề xuất đổi Champion |
-| Một Uvicorn worker đạt p95 **316.420 ms** ở 25 client. Bài đo ngắn dùng thẻ mới | **v1.3.0** · Đo multi-worker, tải kéo dài và thẻ lặp, cân đối tổng pool với giới hạn PostgreSQL |
+| Nhóm ≥ $500 có Bias Ratio **0.7955**. Xác suất trung bình thấp hơn tỷ lệ quan sát 20.45%, loss riêng tăng $350.99 so với rc1 | Kiểm tra hiệu chỉnh theo số tiền trên cohort mới và đo tỷ lệ chargeback đến sau 30 ngày |
+| ULB **HOLD**. Không ứng viên nào có cận dưới CI 95% của ΔPR-AUC so với Logistic lớn hơn 0 | Giữ ULB là thử nghiệm riêng. Kiểm chứng mSPRT trên luồng shadow IEEE-CIS với nhãn trưởng thành |
+| Một Uvicorn worker đạt p95 **316.420 ms** ở 25 client. Bài đo ngắn dùng thẻ mới | Đo multi-worker, tải kéo dài và thẻ lặp, cân đối tổng pool với giới hạn PostgreSQL |
 | Feature hiện tại dựa trên lịch sử thẻ và thiết bị | **v2.0.0** · Thử Redis HyperLogLog (HLL) cho graph features, đo sai số và kiểm tra lại parity trước khi đổi contract |
 
 ## Tài liệu và hợp đồng

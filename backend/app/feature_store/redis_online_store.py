@@ -126,8 +126,10 @@ class RedisOnlineStore:
         failure_threshold: int = 5,
         recovery_timeout_sec: float = 5.0,
         io: VelocityIO | None = None,
+        queue: tuple[float, float, float] | None = None,
     ) -> None:
         self.io = io
+        self.queue = queue
         self.breaker = CircuitBreaker(timeout_ms, failure_threshold, recovery_timeout_sec)
         spec = load_feature_spec(schema_hash)
         self._columns = spec.model_columns
@@ -173,6 +175,7 @@ class RedisOnlineStore:
         card_uid: str,
         device_id: str | None = None,
         read_only: bool = False,
+        decision: str | None = None,
     ) -> dict[str, float]:
         device = "" if device_id is None else device_id
         if not all(isinstance(key, str) and KEY.fullmatch(key) for key in (external_tx_id, card_uid)):
@@ -184,13 +187,24 @@ class RedisOnlineStore:
         timestamp = _units(tx_ts, MICROS, 9_007_199_254)
         cents = _units(amount, 100, 1_000_000)
         keys = [f"{{velocity}}:card:{card_uid}", f"{{velocity}}:device:{device}", f"{{velocity}}:seen:{external_tx_id}"]
-        result = await self._script(
-            keys=keys, args=[external_tx_id, card_uid, device, timestamp, cents, *self._windows, int(read_only)]
-        )
+        args: list[str | int | float] = [
+            external_tx_id,
+            card_uid,
+            device,
+            timestamp,
+            cents,
+            *self._windows,
+            int(read_only),
+        ]
+        if self.queue is not None and (read_only or decision is not None):
+            keys.append("{velocity}:review_queue")
+            args.extend([*self.queue, int(decision == "REVIEW")])
+        result = await self._script(keys=keys, args=args)
         result[2] /= 100
         result[3] /= 100
         fields = dict(zip(self._columns, result[:7], strict=True))
         return {
+            **({"_queue_lambda": float(result[10])} if read_only and self.queue is not None else {}),
             **fields,
             "card_amt_sum_24h": fields["card_amount_sum_24h"],
             "card_amt_mean_7d": float(result[7]),

@@ -57,7 +57,7 @@ async def project(session, store, condition):
         .with_for_update(of=ScoringOutbox)
     )
     for event, tx in (await session.execute(pending)).all():
-        if await store.velocity(**history_args(tx)) is None:
+        if await store.velocity(**history_args(tx), decision=event.payload.get("decision")) is None:
             return False
         event.projected = True
     return True
@@ -121,11 +121,14 @@ async def predict(session, state, tx, fingerprint, started):
     history, rules, revision, degraded = await projected_history(session, state.store, tx)
     models = await scoring_models(session, state.registry, revision)
     current, role, shadow = models.champion, models.role, models.challenger
+    queue_lambda = history.pop("_queue_lambda", 0.0)
     row = state.registry.vector(tx.features, history)
     amount = float(tx.amount)
     rule = match_rule({"amount": amount, **history}, rules)
     prob = await asyncio.to_thread(state.registry.predict, role, row)
-    audit = policy_audit(prob, amount, rule)
+    guard = guard_reason(amount, history, degraded)
+    audit = policy_audit(prob, amount, rule, queue_lambda, guard)
+    snapshot = {key: audit[key] for key in ("queue_lambda", "effective_review_ops_cost")}
     if role == "champion" and state.registry.ensemble is not None:
         weights = weights_of(state.registry.ensemble)
         audit.update(
@@ -133,10 +136,7 @@ async def predict(session, state, tx, fingerprint, started):
             blend_weights=weights,
             explanation_components=[k for k, w in zip(("LightGBM", "XGBoost", "TabResNet"), weights, strict=True) if w],
         )
-    guard = guard_reason(amount, history, degraded)
-    audit.update(degraded_mode=degraded, guard=guard)
-    if guard and audit["action"] == "APPROVE":
-        audit["action"] = "REVIEW"
+    audit.update(degraded_mode=degraded)
     action = audit["action"]
     reasons = [] if action == "APPROVE" else await asyncio.to_thread(state.registry.reasons, role, row, action)
     result = {
@@ -156,16 +156,17 @@ async def predict(session, state, tx, fingerprint, started):
         latency_ms=result["latency_ms"],
         feature_vector=row[0].tolist(),
         top_reasons=reasons,
+        **snapshot,
     )
     writes = [prediction.cte("prediction")]
     if action in ("REVIEW", "BLOCK"):
         writes.append(insert(ReviewCase).values(transaction_id=tx.id).cte("review"))
     await session.execute(
         insert(ScoringOutbox)
-        .values(transaction_id=tx.id, request_hash=fingerprint, payload={**result, "_policy": audit})
+        .values(transaction_id=tx.id, request_hash=fingerprint, payload={**result, "_policy": audit}, **snapshot)
         .add_cte(*writes)
     )
-    return result, shadow, row, rule, degraded
+    return result, shadow, row, rule, degraded, queue_lambda, guard
 
 
 async def score(state, body, key):
@@ -199,13 +200,15 @@ async def score(state, body, key):
                 repaired = await project(session, state.store, Transaction.id == event.transaction_id)
                 degraded = degraded or not repaired
             return {k: v for k, v in event.payload.items() if k not in ("_policy", "_shadow")}, degraded
-        result, shadow, row, rule, degraded = await predict(session, state, tx, fingerprint, started)
+        result, shadow, row, rule, degraded, queue_lambda, guard = await predict(
+            session, state, tx, fingerprint, started
+        )
 
     # Project only committed events. Finish the marker before the shadow worker
     # updates the same outbox row. On failure the replay path repairs projection.
     try:
         if not degraded:
-            degraded = await state.store.velocity(**history_args(tx)) is None
+            degraded = await state.store.velocity(**history_args(tx), decision=result["decision"]) is None
             async with state.db.transaction() as post:
                 if degraded:
                     # TX1 already committed a decision with valid history. Preserve it on retry.
@@ -221,7 +224,14 @@ async def score(state, body, key):
         if shadow is not None:
             try:
                 state.shadow.submit(
-                    tx.id, shadow.model_version, artifact(shadow, state.registry), row, float(tx.amount), rule
+                    tx.id,
+                    shadow.model_version,
+                    artifact(shadow, state.registry),
+                    row,
+                    float(tx.amount),
+                    rule,
+                    queue_lambda,
+                    guard,
                 )
             except Exception:  # noqa: BLE001 - queue failure cannot invalidate a committed score
                 state.shadow.failed()

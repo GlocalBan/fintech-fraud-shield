@@ -3,6 +3,7 @@ from pathlib import Path
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from shared.decision_policy import SPEC
 from shared.feature_spec import ROOT
 
 
@@ -14,6 +15,10 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     db_pool_size: int = Field(default=20, gt=0)
     db_max_overflow: int = Field(default=20, ge=0)
+    queue_controller_enabled: bool = True
+    queue_target_review_rate: float = Field(default=SPEC["guardrails"]["max_review_rate_holdout"], ge=0, le=1)
+    queue_lambda_step: float = Field(default=0.25, gt=0, allow_inf_nan=False)
+    queue_lambda_max: float = Field(default=15.0, ge=0, allow_inf_nan=False)
     redis_max_connections: int = Field(default=64, ge=64)
     redis_connect_timeout_ms: int = Field(default=25, gt=0, le=10000)
     redis_op_timeout_ms: int = Field(default=50, gt=0, le=10000)

@@ -50,6 +50,9 @@ async def lifespan(app: FastAPI):
                     failure_threshold=settings.failure_threshold,
                     recovery_timeout_sec=settings.recovery_timeout_sec,
                     io=io,
+                    queue=(settings.queue_target_review_rate, settings.queue_lambda_step, settings.queue_lambda_max)
+                    if settings.queue_controller_enabled
+                    else None,
                 )
                 await io.run(state.store.breaker.call(state.store.preload))
                 await io.run(

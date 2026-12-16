@@ -1,4 +1,24 @@
-# Fraud scoring model card · WAVE_07.5 / PR-09.1
+# Fraud scoring model card · WAVE_09 / PR-11
+
+## v1.3.0 · Closed-loop evaluation
+
+The serving bundle remains the validation-locked DualONNX-1D from v1.2.0. PR-11 changes the decision layer and adds offline feedback analysis. No model was retrained, no Holdout was rescored and no live promotion was performed. The earlier Holdout comparisons use zero queue penalty.
+
+**Queue response.** In a controlled stream of USD 100 orders at fixed probability 0.065, every order would enter REVIEW at zero price. The last 100 of 160 requests had a 19% review rate against a 20% target. Replay matched 160/160 decisions with no overriding rule. This measures controller response on a single input distribution. Track realized loss and queue capacity separately when operating the controller.
+
+**Settlement simulation.** The [feedback tests](../../tests/test_closed_loop_feedback.py) use 60 daily batches of 100 orders, eight frauds per day and delays from one to 30 days. There are 240 frauds among 3,000 mature orders. The weighted mode shares their weight with 119 early confirmations. For each method the estimated prevalence serves as a constant probability on the next 1,000 synthetic USD 100 orders, of which 80 are fraudulent.
+
+| Training labels | Fraud estimate | Action under v1.1 at λ = 0 | Realized loss (USD) |
+|---|---:|---|---:|
+| Naive, all missing labels treated as negative | 5.9833% | APPROVE | 8,000 |
+| `strict_cohort` | 8% | REVIEW | 6,520 |
+| `inverse_maturity_weighted` | 8% | REVIEW | 6,520 |
+
+Both gated cohorts contain zero immature negatives. Preserving mature prevalence depends on the horizon and on passing the weights to the estimator. Validate the delay distribution, fraud rate and calibration on future cohorts before using the samples to fit a new model.
+
+**Sequential evidence.** With seed 20261215, 200 null streams of symmetric ±USD 5 savings and 20 looks per stream (50 to 1,000 pairs), 3/200 streams reached readiness with mSPRT versus 42/200 with a repeated one-sided t-test. Under mean savings of USD 1.50, 200/200 reached readiness with mSPRT. These frequencies describe this simulation. See [assumptions and formulas](../02-architecture/learned-patterns.md). An isolated 64-pair integration test verified that the registry stayed unchanged until the authenticated promotion request.
+
+## WAVE_07.5 / PR-09.1 · Serving model v1.2.0
 
 **Serving winner — DualONNX-1D** (`DualONNX-c0743ae9a25e7975`). The IEEE-CIS model blends 60% LightGBM isotonic and 40% XGBoost sigmoid. Both maps use square-root amount weighting. Compared with rc1, realized policy loss fell by USD 1,347.210 and bias for amounts of USD 500 or more improved from 0.758644 to 0.795506. This slice remains 20.45% below observed fraud. Its loss rose by USD 350.990 to USD 51,279.654. The global gain does not establish an improvement for every amount band.
 

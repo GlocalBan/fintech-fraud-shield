@@ -1,4 +1,4 @@
-# Learned patterns · WAVE_03 to WAVE_07.5
+# Learned patterns · WAVE_03 to WAVE_09
 
 ## [LEARNED_PATTERN: Cost-Matrix-Dominance-Hold]
 
@@ -73,3 +73,34 @@ Observe CLOSED before each batch. A replay of an unprojected key can trigger the
 A new blend changes the model identity even when its underlying graphs are unchanged. Match the original seed pair under the same transaction-scoped lock as promotion. Retire the previous rows and create a rollback version for the original LightGBM URI. Its prediction and explanation use the single-model path. Historical rows protect the operator's choice across restarts.
 
 Rank the weighted sum of component explanations. Combining only the top three reasons per component could discard a feature important to both. These are raw model contributions. Calibration and policy overrides are separate from the attribution vector. See the [selection record](../04-ml-reports/model-card.md).
+
+## [LEARNED_PATTERN: Lagrangian-Queue-Counterfactual-Snapshot]
+
+For WAVE_09, let A be the transaction amount in USD and λ the nonnegative queue price read before scoring. The v1.1 expected losses are `pA` for APPROVE, `4 + λ + (1 − p) + 0.2pA` for REVIEW and `25(1 − p)` for BLOCK. The lower REVIEW boundary `(5 + λ)/(1 + 0.8A)` increases with λ. The upper boundary `(20 − λ)/(24 + 0.2A)` decreases. Once they cross, choose between APPROVE and BLOCK at `25/(25 + A)`. Rules and the degraded-mode guard still take precedence.
+
+The existing [Lua script](../../backend/app/feature_store/sliding_window.lua) reads the price with velocity features. After SQL commit, projection updates the shared rate and price atomically with the final action. For the defaults, `rate ← 0.9 rate + 0.1 I(REVIEW)` and `λ ← clip(λ + 0.25 (rate − 0.20), 0, 15)`. A receipt fences duplicate projection. Concurrent requests can observe the same price, so the target guides feedback and can be exceeded. A forced REVIEW still counts toward the rate.
+
+Migration `0006` stores the **price used** and `effective_review_ops_cost` in both `fraud_predictions` and `scoring_outbox`. The relay includes them in event metadata. Existing rows and OPEN fallback use 0 and 4 USD. Replay the frozen probability, amount and price through [the policy](../../shared/decision_policy.py), then reapply the saved rule and guard. Changing only λ estimates the effect on a single decision. Replaying an entire alternative queue trajectory would require recomputing feedback in projection order.
+
+## [LEARNED_PATTERN: OT-PSMT-Causal-Label-Maturity]
+
+[Label maturity](../../ml/src/label_maturity.py) measures age from Order Time (`transactions.tx_timestamp`). Only scores and sink records available by the UTC reference time enter the cohort. Keep the original feature vector. Ignore labels observed after the cutoff. At 30 days, unresolved transactions become negatives under the settlement assumption. Check the empirical tail before adopting that horizon on another population.
+
+For `strict_cohort`, wait for maturity for both classes. For `inverse_maturity_weighted`, let n be the number of mature orders and k the mature positives. Estimate F from their k observed delays. An early confirmed positive of age a receives raw weight `u = 1/max(F(a), 1/k)`. Set `s = k/(k + Σu)`, summing only over early positives.
+
+| Sample | Weight |
+|---|---:|
+| Mature negative | 1 |
+| Mature positive | s |
+| Early confirmed positive | s × u |
+| Other immature order | Excluded |
+
+Total positive weight stays k and total weight stays n. When k is zero, quarantine all early positives. Preserving k/n does not guarantee calibration by amount or correct a change in the underlying fraud rate. Rebuild the CDF inside each time split using its own cutoff.
+
+## [LEARNED_PATTERN: Always-Valid-Shadow-mSPRT]
+
+[Shadow evaluation](../../ml/src/shadow_msprt.py) follows the sequential mixture approach of [Johari et al. (2017)](https://doi.org/10.1145/3097983.3097992) with a one-sided half-normal mixture and a bounded-loss confidence sequence following [Howard et al.](https://arxiv.org/abs/1810.08240). Specify one version pair, horizon, prior and significance level before looking. Include complete pairs in order of availability, breaking ties by transaction ID. Availability is the latest of maturity, consumption and both prediction timestamps. Freeze the label at OT + PSMT for each pair. Do not select early positives for this test.
+
+Compute savings d as realized v1.1 Champion loss minus Challenger loss. Apply the saved queue price to action selection only. Before revealing a label, the two possible outcomes give savings d₀ and d₁. With `S = Σd`, `V = Σ((d₁ − d₀)/2)²`, `ρ = 1/τ²` and `z = S/√(V + ρ)`, the mixture is `Λ = 2Φ(z) exp(z²/2)/√(1 + V/ρ)`. The test uses `min(1, 1/Λ)`. Solve `Λ(S − n·b, V) = 1/α` for the time-uniform lower bound b in USD per transaction.
+
+The no-gain null requires nonpositive conditional expected savings with actions and amount fixed before observing each label. The bounded increment gives a Hoeffding variance proxy for each exponential test. Continuous monitoring assumes an immutable stream of eligible pairs. Backfills that change earlier looks, selection on outcomes and testing multiple pairs require a fresh design. The default `τ² = 0.0025` controls the tilt scale. Only `n ≥ 50`, `p < 0.05` and `b > 0` together yield `PROMOTE_READY`. The evaluator makes no registry writes. Promotion requires a separate admin action.

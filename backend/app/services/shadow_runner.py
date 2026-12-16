@@ -25,21 +25,21 @@ class ShadowRunner:
         self.counter.inc()
         logger.warning("shadow_score_failed")
 
-    def submit(self, tx_id, version, role, row, amount, rule):
+    def submit(self, tx_id, version, role, row, amount, rule, queue_lambda=0.0, guard=None):
         try:
-            self.queue.put_nowait((tx_id, version, role, row, amount, rule))
+            self.queue.put_nowait((tx_id, version, role, row, amount, rule, queue_lambda, guard))
         except asyncio.QueueFull:
             self.failed()
 
     async def run(self):
         while True:
-            tx_id, version, role, row, amount, rule = await self.queue.get()
+            tx_id, version, role, row, amount, rule, queue_lambda, guard = await self.queue.get()
             try:
                 async with asyncio.timeout(1):
                     score = await asyncio.get_running_loop().run_in_executor(
                         self.pool, self.registry.predict, role, row
                     )
-                    audit = policy_audit(score, amount, rule)
+                    audit = policy_audit(score, amount, rule, queue_lambda, guard)
                     prediction = (
                         insert(ShadowPrediction)
                         .values(transaction_id=tx_id, model_version=version, calibrated_prob=score)

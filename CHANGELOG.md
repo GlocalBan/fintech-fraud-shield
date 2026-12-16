@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### PR-11 · WAVE_09 · v1.3.0 · Closed-loop MLOps
+
+- Add queue pressure to REVIEW cost on the existing Redis read and projection calls. Persist the price and effective cost through Alembic `0006` and publish both in event metadata. OPEN falls back to the v1.1 base cost.
+- Build as-of cohorts from scoring snapshots and delayed labels. Share mature positive weight with early confirmations according to the empirical delay CDF, preserving mature prevalence.
+- Add a read-only paired shadow mSPRT with a time-uniform lower bound. `PROMOTE_READY` requires an independent admin decision. Keep the v1.2.0 model, frozen contracts and migrations `0001`–`0005`.
+- Document the [feedback design](docs/02-architecture/learned-patterns.md) and [simulation results](docs/04-ml-reports/model-card.md). Release HTTP sequential p95 peaked at 17.699 ms. Backend and worker images measured 380,982,369 and 433,142,696 bytes.
+
 ### PR-10 · WAVE_08 · v1.2.1
 
 - Reorganize the [README](README.md) around financial outcomes, the seven ML stages, validation-locked model selection, deployment and known limits. The metrics refer to v1.2.0.
