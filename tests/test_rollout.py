@@ -131,7 +131,11 @@ async def test_rollback_restart(upgrade):
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
     ):
         version = next(r.model_version for r in await versions(app.state) if r.state == "CHALLENGER")
-        assert (await client.post(f"/v1/models/{version}/rollback")).status_code == 200
+        assert (
+            await client.post(
+                f"/v1/models/{version}/rollback", headers={"X-Admin-Token": settings.admin_token.get_secret_value()}
+            )
+        ).status_code == 200
         reverted = await versions(app.state)
     app = create_app(settings)
     async with (

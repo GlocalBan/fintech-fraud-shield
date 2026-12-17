@@ -88,7 +88,8 @@ async def test_no_coarse_locks_or_speculative_aggregates(live):
 
     @event.listens_for(state.db.engine.sync_engine, "before_cursor_execute")
     def capture(conn, cursor, sql, params, context, many):
-        queries.append(sql.lower())
+        if asyncio.current_task() not in (state.shadow.worker, state.projection_batcher.worker):
+            queries.append(sql.lower())
 
     try:
         item = {**scoring.body("ordinary"), "device_id": "ordinary-device"}
@@ -99,7 +100,7 @@ async def test_no_coarse_locks_or_speculative_aggregates(live):
     statement = " ".join(queries)
     check_lock_count(queries)
     assert "count(distinct" not in statement and "sum(transactions.amount)" not in statement
-    assert len([q for q in queries if "shadow_predictions" not in q]) == 3
+    assert len(queries) == 2 and not any(q.startswith("update") for q in queries)
 
 
 @pytest.mark.asyncio

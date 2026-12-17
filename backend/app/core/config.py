@@ -23,8 +23,11 @@ def validate_pool_budget(uvicorn_workers: int, db_pool_size: int, db_max_overflo
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="FRAUD_", populate_by_name=True)
 
-    require_admin_token: bool = False
+    require_admin_token: bool = True
     admin_token: SecretStr | None = None
+    admission_min: int = Field(default=16, gt=0)
+    admission_initial: int = Field(default=32, gt=0)
+    admission_max: int = Field(default=64, gt=0)
     database_url: SecretStr | None = None
     uvicorn_workers: int = Field(default=3, gt=0)
     db_pool_size: int = Field(default=12, gt=0)
@@ -57,6 +60,9 @@ class Settings(BaseSettings):
             or not token.isprintable()
             or any(c.isspace() for c in token)
             or len(set(token)) == 1
-            or token.lower().startswith(("changeme", "change-me", "replace-me", "your-token"))
+            or any(
+                part in token.lower().replace("_", "-")
+                for part in ("changeme", "change-me", "replace-me", "your-token", "placeholder")
+            )
         ):
             raise RuntimeError("FRAUD_ADMIN_TOKEN must be a non-placeholder token of at least 16 printable characters")

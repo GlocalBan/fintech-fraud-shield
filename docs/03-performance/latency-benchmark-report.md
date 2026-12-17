@@ -1,5 +1,59 @@
 # Serving performance and release verification
 
+## v3.0-systems · PR-16 · WAVE_14
+
+### Disk-WAL throughput
+
+Three independent runs of `python scripts/benchmark_latency.py --mode container-disk-load` used the v2.2.0 workload and the same 3 × (12 + 12) connection budget. Each level has 20 warmups and 150 measured requests. The named volume reported ext2/ext3 for WAL with fsync and synchronous commit on. v2.2.1 inherits the v2.2.0 latency baseline. RPS and p95 below are medians of three run statistics. Each batch ratio divides 450 projected rows by the sum of flushes across measured intervals. Scrapes and waits for acknowledgements occur outside the timers.
+
+| c | v2.2 RPS | PR-16 RPS runs 1 / 2 / 3 | Median | Δ RPS | p95 runs 1 / 2 / 3 (ms) | Median p95 | Peak DB | Rows / UNNEST |
+| ---: | ---: | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | 57.790 | 75.726 / 73.961 / 75.256 | 75.256 | +30.22% | 15.994 / 16.100 / 15.649 | 15.994 | 5 | 450 / 105 = 4.29 |
+| 10 | 219.302 | 216.321 / 197.838 / 251.611 | 216.321 | −1.36% | 53.643 / 58.589 / 44.533 | 53.643 | 16 | 450 / 59 = 7.63 |
+| 25 | 267.336 | 288.295 / 268.810 / 284.828 | 284.828 | +6.54% | 99.337 / 113.196 / 106.305 | 106.305 | 29 | 450 / 43 = 10.47 |
+| 50 | 257.496 | 281.782 / 258.141 / 298.941 | 281.782 | +9.43% | 229.104 / 256.488 / 208.835 | 229.104 | 52 | 450 / 30 = 15.00 |
+
+All three runs recorded 680 unique transactions each, 680 projected, 680 shadow, zero duplicate keys or IDs and zero errors or degraded responses including warmups. Metrics matched the three workers. All used DualONNX v1.2.0 active and TriONNX v2.2.0 shadow. The **313 RPS target remains open**. The highest standard result was 298.941 RPS. At c=10 median throughput declined slightly. Three short local bursts do not establish sustained capacity.
+
+### Connection retention experiment
+
+A separate three-run check set `FRAUD_DB_POOL_SIZE=24` and `FRAUD_DB_MAX_OVERFLOW=0` in the benchmark process only. It retained up to 24 connections per worker within the same total capacity of 72. Workload, durability, model roles and admission thresholds were unchanged. Each run completed all 680 records with no errors, duplicates or degradation, and full projection and shadow counts.
+
+| c | RPS runs 1 / 2 / 3 | Median RPS | Median p95 (ms) |
+| ---: | --- | ---: | ---: |
+| 1 | 69.924 / 70.226 / 73.342 | 70.226 | 17.318 |
+| 10 | 205.968 / 212.763 / 244.757 | 212.763 | 52.252 |
+| 25 | 289.084 / 299.770 / 331.694 | 299.770 | 93.715 |
+| 50 | 310.823 / 321.343 / 307.226 | 310.823 | 205.763 |
+
+This configuration exceeded 313 RPS once at each higher concurrency level. Both medians stayed below that target. Throughput at c=1 and c=10 fell relative to the default. Release settings remain 12 + 12.
+
+### Phase timings
+
+A separate `--mode container-disk-load --profile` run recorded one write scope per request, zero TX2 and 680/680 projections and shadow predictions. Values are means in ms. Cleanup is transaction exit less commit. Session close includes read sessions. Check-in times the pool return operation. Timers overlap. The 319.938 RPS diagnostic sample at c=50 is excluded from the standard median.
+
+| c | Profile RPS | Commit | Cleanup | Session close | Pool check-in | TX2 | DB hold |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 67.932 | 3.3263 | 0.3057 | 0.4909 | 0.0100 | 0 | 8.0913 |
+| 10 | 183.154 | 5.8586 | 3.3536 | 1.7204 | 0.0089 | 0 | 20.8921 |
+| 25 | 241.239 | 8.5683 | 7.5411 | 3.6249 | 0.0314 | 0 | 36.6629 |
+| 50 | 319.938 | 11.5037 | 14.0006 | 7.7543 | 1.0545 | 0 | 61.8252 |
+
+### Sequential SLA and release probes
+
+Each cell reports p95 in ms across 100 measured requests after 10 warmups, in run order. All 18 cells passed 40 ms. Host REVIEW peaked at **26.511 ms**, down 11.615 ms from 38.126 and below the 32 ms goal. Release HTTP recorded 990 matching primary and shadow scores and 990 projections.
+
+| Mode | APPROVE | REVIEW | BLOCK |
+| --- | --- | --- | --- |
+| `--mode container` (3 workers) | 13.711 / 11.121 / 13.247 | 12.449 / 13.440 / 14.747 | 12.397 / 13.206 / 14.876 |
+| `--mode asgi` | 18.518 / 19.812 / 18.937 | 21.291 / 26.511 / 20.200 | 20.690 / 27.150 / 20.291 |
+
+The release build measured 382,386,479 bytes for backend and 119,535,279 for worker, both UID 10001. The separate worker build in pytest measured 119,535,128 bytes. Its root filesystem layers matched the Compose build. Both worker entrypoints ran read-only without the serving stack. See [ADR-008](../02-architecture/adr/ADR-008-v3-single-tx-slim-worker-and-secure-defaults.md) for recovery and rollout.
+
+Run `python scripts/verify_platform.py` against the local images. The [probe](../../scripts/verify_platform.py) creates a new Compose project, migrates it, checks header authentication, observes one trace in HTTP, outbox, Kafka and the committed consumer log, and removes the project. It verified 401/403/200 for both Rules operations and both model transitions. The actual held shadow returned 409 with a valid token. Successful transitions used a disposable registry entry pointing at the active weights after scoring ended.
+
+For the overload drill only, all three worker limits were fixed at 33. HTTP 100 Continue held 99 uploads before the body. The 100th client received 100/100 HTTP 503 responses with Retry-After 1 over preconnected loopback sockets. Time to response headers was 0.378 ms p50, 0.498 ms p95 and 0.643 ms max. Setup added 106 rejections from uneven socket assignment, giving 206 on the counter. All 99 admitted requests completed with 200 and there were zero HTTP 500s. This measures rejection at saturation with a controlled limit. The standard Disk-WAL runs exercise adaptive limits. Every probe reported zero remaining project containers, volumes and networks.
+
 ## v2.2.1 · PR-15 release smoke
 
 The backend built for the authorization check measured **382,362,299 bytes**. All **172/172 tests** passed with zero warnings. Both Rules operations returned 401 for a missing header, 403 for empty, wrong or duplicate values and 200 with a valid token. A rejected PUT left the rule absent. An authorized PUT followed by GET returned the saved rule.

@@ -11,6 +11,15 @@ STATES = {"CLOSED": 0, "OPEN": 1, "HALF_OPEN": 2}
 class ScoringMetrics:
     def __init__(self, registry: CollectorRegistry):
         self.registry = registry
+        self.flushes = Counter(
+            "fraud_projection_batcher_flushes_total", "Committed projection batches", registry=registry
+        )
+        self.rows = Counter("fraud_projection_batcher_rows_total", "Rows marked projected", registry=registry)
+        self.dropped = Counter("fraud_projection_batcher_dropped_total", "Deferred markers", registry=registry)
+        self.depth = Gauge(
+            "fraud_projection_batcher_queue_depth", "Queued markers", multiprocess_mode="livesum", registry=registry
+        )
+        self.rejected = Counter("fraud_admission_rejected_total", "Requests shed before scoring", registry=registry)
         self.multi = bool(os.environ.get("PROMETHEUS_MULTIPROC_DIR"))
         self.requests = Counter(
             "fraud_scoring_requests_total",

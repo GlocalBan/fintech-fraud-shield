@@ -188,6 +188,7 @@ async def test_governance(live, monkeypatch):
     assert (await evaluate_shadow(state.db, champion, challenger, ref, psmt_days=50000)).n == 0
     assert (await client.get("/v1/models")).json() == versions
     url = f"/v1/models/{challenger}/promote"
+    del client.headers["X-Admin-Token"]
     assert (await client.post(url)).status_code == 401
     assert (await client.get("/v1/models")).json() == versions
     response = await client.post(url, headers={"X-Admin-Token": token})

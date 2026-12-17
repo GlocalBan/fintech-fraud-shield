@@ -4,13 +4,33 @@ import asyncio
 import json
 import os
 from datetime import timedelta
+from time import monotonic
 from uuid import uuid4
 
 from aiokafka import AIOKafkaProducer  # type: ignore[import-untyped]
 from sqlalchemy import func, or_, select, update
 
+from backend.app.core.trace_context import valid
 from backend.app.db.models import ScoringOutbox, Transaction
 from backend.app.workers import TOPIC, database, run_worker
+
+
+class DrainLimit:
+    """Per-relay monotonic pacing. Do not accumulate credit while brokers are down."""
+
+    def __init__(self, rate, *, clock=monotonic, sleep=asyncio.sleep):
+        if rate <= 0:
+            raise ValueError("Expected positive drain rate")
+        self.clock = clock
+        self.sleep = sleep
+        self.interval = 1 / rate
+        self.next = 0.0
+
+    async def acquire(self):
+        delay = self.next - self.clock()
+        if delay > 0:
+            await self.sleep(delay)
+        self.next = self.clock() + self.interval
 
 
 async def claim(db, limit: int, lease_ttl_seconds: int):
@@ -48,6 +68,13 @@ async def finish(db, token, acked_ids, failed_ids) -> int:
     release = update(ScoringOutbox).where(ScoringOutbox.lease_token == token).values(lease_token=None, lease_until=None)
     confirmed = 0
     async with db.transaction() as session:
+        # Acked and failed suffixes take row locks in the same order as the UNNEST batch.
+        await session.execute(
+            select(ScoringOutbox.transaction_id)
+            .where(ScoringOutbox.lease_token == token)
+            .order_by(ScoringOutbox.transaction_id)
+            .with_for_update()
+        )
         if acked_ids:
             result = await session.execute(
                 release.where(ScoringOutbox.transaction_id.in_(acked_ids)).values(
@@ -60,7 +87,7 @@ async def finish(db, token, acked_ids, failed_ids) -> int:
     return confirmed
 
 
-async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60) -> int:
+async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60, *, limiter=None) -> int:
     token, rows = await claim(db, limit, lease_ttl_seconds)
     if not rows:
         return 0
@@ -68,12 +95,17 @@ async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60
     try:
         async with asyncio.timeout(lease_ttl_seconds):
             for uid, card_uid, payload, queue_lambda, review_cost in rows:
-                event = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow")}
+                event = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow", "_traceparent")}
                 event["event_id"] = str(uid)
                 event["metadata"] = {"queue_lambda": queue_lambda, "effective_review_ops_cost": review_cost}
+                if limiter is not None:
+                    await limiter.acquire()
+                trace = payload.get("_traceparent")
+                options = {"headers": [("traceparent", trace.encode("ascii"))]} if valid(trace) else {}
                 await producer.send_and_wait(
                     TOPIC,
                     key=card_uid.encode("utf-8"),
+                    **options,
                     value=json.dumps(event, allow_nan=False, separators=(",", ":")).encode("utf-8"),
                 )
                 acked_ids.append(uid)
@@ -85,11 +117,13 @@ async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60
 
 
 async def main(once: bool) -> None:
+    rate = int(os.getenv("OUTBOX_RELAY_MAX_EVENTS_PER_SEC", "500"))
+    limiter = DrainLimit(rate)
     db = database()
     try:
         async with AIOKafkaProducer(bootstrap_servers=os.environ["FRAUD_KAFKA_BOOTSTRAP"], acks="all") as producer:
             while True:
-                count = await relay_batch(db, producer)
+                count = await relay_batch(db, producer, limit=min(50, rate), limiter=limiter)
                 if once:
                     return
                 if not count:

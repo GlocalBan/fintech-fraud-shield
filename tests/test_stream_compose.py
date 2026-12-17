@@ -29,12 +29,15 @@ def test_worker_image():
 
     tag = "fintech-fraud-shield/worker:local"
     docker("build", "-f", "infra/Dockerfile.worker", "-t", tag, ".")
+    assert int(docker("image", "inspect", "--format", "{{.Size}}", tag)[1]) < 150_000_000
     args = ("run", "--rm", "--read-only", "--network", "none", tag, "python")
     docker(
         *args,
         "-c",
-        "import aiokafka,os,importlib.util as u; assert os.getuid()==10001; "
-        "assert not any(u.find_spec(p) for p in ('evidently','pandas','scipy'))",
+        "import aiokafka, os, importlib.metadata as m; assert os.getuid()==10001; "
+        "assert {d.name.lower().replace('_','-') for d in m.distributions()} == "
+        "set('aiokafka annotated-types asyncpg greenlet pydantic pydantic-core pyyaml sqlalchemy "
+        "typing-extensions typing-inspection'.split())",
     )
     for module in ("outbox_relay", "stream_consumer"):
         assert "--once" in docker(*args, "-m", "backend.app.workers." + module, "--help")[1]

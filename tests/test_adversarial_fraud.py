@@ -27,6 +27,7 @@ async def send(client, key, amount, index=0, missing=False):
 
 
 async def audit(state, key):
+    await state.projection_batcher.flush()
     async with state.db.session() as session:
         return (
             await session.execute(

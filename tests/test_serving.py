@@ -67,6 +67,9 @@ async def test_admin_token(monkeypatch, event):
         monkeypatch.delenv("FRAUD_ADMIN_TOKEN")
         monkeypatch.delenv("FRAUD_REQUIRE_ADMIN_TOKEN")
         app.state.settings = Settings()
+        assert (await client.post(url)).status_code == 401
+        monkeypatch.setenv("FRAUD_REQUIRE_ADMIN_TOKEN", "false")
+        app.state.settings = Settings()
         assert (await client.post(url)).status_code == 200
 
 
@@ -204,7 +207,7 @@ def test_transition(machine, state, event, target):
 
 
 @pytest.mark.parametrize("defect", ["missing", "hash", "corrupt"])
-def test_invalid_artifact_fail_closed(tmp_path, monkeypatch, defect):
+def test_invalid_artifact_fail_closed(tmp_path, monkeypatch, defect, admin_token):
     meta = json.loads((BUNDLE / "metadata.json").read_text(encoding="utf-8"))
     if defect == "hash":
         meta["schema_hash"] = "0" * 64

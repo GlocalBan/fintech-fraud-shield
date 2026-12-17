@@ -36,7 +36,10 @@ local function reply(snapshot)
         if mail ~= '' and redis.call('ZCARD', KEYS[4]) >= edge_limit then mask = mask + 4 end
         snapshot[17] = price and string.format('%.17g', price) or 0
         snapshot[18] = mask
-        snapshot[19] = redis.call("GET", KEYS[6]) or ""
+        local config = redis.call("GET", KEYS[6]) or ""
+        local epoch, token = string.match(config, "^(%d+):(.+)$")
+        snapshot[19] = token or ""
+        snapshot[20] = epoch or "-1"
     end
     return snapshot
 end

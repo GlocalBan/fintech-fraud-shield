@@ -57,7 +57,7 @@ The intervention increased loss by **USD 242.134** and worsened both calibration
 uv run --locked --all-groups python -W error -m ml.src.drift_monitor --v22
 ```
 
-The command checks the lock, score receipt, replay checksum, release role and row alignment, then writes `ml/data/processed/v22/drift.json`. It reads cached Holdout scores and computes reference scores on late Validation. The amount test now calls SciPy directly on float64 log amounts. The former `evidently.legacy` wrapper called the same two-sample KS test. Replay JSON before and after the change had identical SHA-256 `f29c3f339a513966fda600c3e192e16efa904bf10e8de73fac81f4b99bbc88ae`. The [separate live drill](../../tests/test_stream_replay.py) uses synthetic traffic.
+The command checks the lock, score receipt, replay checksum, release role and row alignment, then writes `ml/data/processed/v22/drift.json`. It reads cached Holdout scores and computes reference scores on late Validation. The amount test now calls SciPy directly on float64 log amounts. The former drift wrapper called the same two-sample KS test. Replay JSON before and after the change had identical SHA-256 `f29c3f339a513966fda600c3e192e16efa904bf10e8de73fac81f4b99bbc88ae`. The [separate live drill](../../tests/test_stream_replay.py) uses synthetic traffic.
 
 ## Per-feature trajectory
 

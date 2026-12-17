@@ -10,6 +10,7 @@ from aiokafka import AIOKafkaConsumer, TopicPartition  # type: ignore[import-unt
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.dialects.postgresql import insert
 
+from backend.app.core.trace_context import extract
 from backend.app.db.models import ConsumedScoringEvent
 from backend.app.workers import TOPIC, database, run_worker
 from shared.feature_spec import SCHEMA_HASH
@@ -54,6 +55,9 @@ async def consume_one(db, consumer) -> None:
     record = await consumer.getone()
     await persist(db, json.loads(record.value))
     await consumer.commit({TopicPartition(record.topic, record.partition): record.offset + 1})
+    trace = extract(getattr(record, "headers", None) or (), "traceparent")
+    if trace:
+        print(json.dumps({"event": "scored.committed", "trace_id": trace[3:35], "traceparent": trace}), flush=True)
 
 
 def subscriber(bootstrap: str, group: str = "scored-sink-v1"):

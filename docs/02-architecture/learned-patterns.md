@@ -76,7 +76,7 @@ The [lease drill](../../tests/test_db_schema_and_migrations.py) times an actual 
 
 ## [LEARNED_PATTERN: Container-Parity-Worker-Isolation]
 
-A development environment with all dependency groups can hide missing runtime imports. Build the streaming image with serving and stream dependencies and execute both entrypoints in their own non-root, read-only containers. The separate ML process now uses SciPy for the amount KS test. Evidently remains in the locked drift dependency group. Release startup requires an admin token. Validate the rendered configuration with synthetic credentials and test a missing token separately.
+A development environment with all dependency groups can hide missing runtime imports. Build the streaming image with only the worker dependency group and execute both entrypoints in their own non-root, read-only containers. The separate ML process now uses SciPy for the amount KS test. Release startup requires an admin token. Validate the rendered configuration with synthetic credentials and test a missing token separately.
 
 ## [LEARNED_PATTERN: Float64-Drift-Identity-Invariant]
 

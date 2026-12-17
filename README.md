@@ -13,6 +13,8 @@
 | Active v1.2.0 | **$242,039.77** | Loss mô phỏng trên 88,581 giao dịch IEEE-CIS, projection `16 -> 12` |
 | Hồi quy v2.2.1 | **172/172 PASS** | 0 failed, 0 skipped, 0 warnings |
 
+Nhánh PR-16 đang thử nghiệm hệ thống v3.0. p95 REVIEW cao nhất trên host đạt 26,511 ms. Mục tiêu 313 RPS vẫn mở. Xem [báo cáo thực đo](docs/03-performance/latency-benchmark-report.md).
+
 Bản vá v2.2.1 bổ sung xác thực Rules. [Manifest](backend/app/ml/release.json) giữ DualONNX v1.2.0 làm Champion và TriONNX v2.2.0 làm Shadow.
 
 ## 2. Kiến trúc và luồng quyết định
@@ -25,11 +27,12 @@ Client -> FastAPI (3 Uvicorn workers)
                             +-- 16 -> 12 -> DualONNX v1.2.0 -> Policy + Rules
                             |               -> TreeSHAP (REVIEW / BLOCK)
                             |               -> PostgreSQL TX1 (card_uid lock, outbox) -> COMMIT
-                            |               -> Redis EVALSHA -> TX2 projected -> Client
+                            |               -> Redis EVALSHA -> enqueue_nowait -> Client
                             +-- 16 -> 16 -> Async Shadow TriONNX v2.2.0 (post-commit)
                                             -> Queue 512 -> ThreadPool 1
                                             -> AsyncSession -> shadow_predictions
 
+Queue 4096 -> UNNEST (100 IDs / 50 ms) -> scoring_outbox.projected
 Outbox -> Relay -> Redpanda -> Consumer -> PostgreSQL
                                           + observed labels -> Drift / IPS / mSPRT
 ```
@@ -87,11 +90,12 @@ Policy chọn hành động theo Expected Loss. Bảng dùng nhãn đã quan sá
 | v2.0.0 | 45.326 | 78.613 | 69.474 | 63.011 |
 | v2.1.0 | 55.833 | 122.849 | 264.136 | 226.466 |
 | v2.2.0 · mốc tham chiếu v2.2.1 | 57.790 | 219.302 | 267.336 | 257.496 |
+| PR-16 (trung vị 3 lượt) | 75.256 | 216.321 | 284.828 | 281.782 |
 
 [Disk-WAL](docs/03-performance/latency-benchmark-report.md) đo RPS với PostgreSQL trên volume, `fsync=on` và `synchronous_commit=on`. v1.2.0 chạm trần 40/40 tại c=50. v2.1.0 phục vụ bundle đánh giá v2.0.0. v2.2.0 dùng đúng cặp Active/Shadow, đỉnh 52/72 kết nối.
 
 - **ACID.** [20 request cùng `Idempotency-Key`](tests/test_scoring_acid_and_locks.py) tạo một giao dịch, một dự đoán, một case và một outbox. Redis tăng một lần, 19 `SAVEPOINT`, 0 deadlock. Khi 20 request cùng cập nhật một case, một request thành công và 19 request nhận `409`. [24/24 thẻ](tests/test_hot_path.py) chung email và thiết bị hoàn tất khi thẻ đầu còn giữ khóa.
-- **Vận hành.** Cache hit dùng 3 SQL, 2 EVALSHA, 1 advisory lock theo thẻ. Cả 680 outbox đều có projection và Shadow. `GET /metrics` khớp 680 mẫu Disk-WAL và 990 mẫu HTTP tuần tự. Khi Redis dừng, 4/4 giao dịch thử trả `200 REVIEW` ở chế độ degraded, 0 HTTP 500.
+- **Vận hành.** PR-16 giảm cache hit từ 3 xuống 2 SQL, 2 EVALSHA, 1 advisory lock theo thẻ. Cả 680 outbox đều có projection và Shadow. `GET /metrics` khớp 680 mẫu Disk-WAL và 990 mẫu HTTP tuần tự. Trong drill v2.2.0 khi Redis dừng, 4/4 giao dịch thử trả `200 REVIEW` ở chế độ degraded, 0 HTTP 500.
 - **Cross-Family Cold Audit.** PR-15 đóng P0 trên Rules. [`_require_admin_token`](backend/app/api/routes.py) dùng `secrets.compare_digest` cho `GET /v1/rules`, `PUT /v1/rules/{rule_id}` và hai POST `/v1/models/{version}/promote`, `/v1/models/{version}/rollback`. Thiếu `X-Admin-Token` trả `401`. Header rỗng, sai hoặc lặp trả `403`. [Test xác thực](tests/test_serving.py) cũng kiểm tra local mode.
 - **Đóng gói.** Backend v2.2.1 **382,362,299 bytes**, UID 10001, `read_only: true`, 0 bind-mount. Kiểm tra v2.2.0 ghi nhận 0 dependency bị cấm. PR-15 giữ nguyên nhóm serving, Dockerfile và lockfile.
 
@@ -152,7 +156,7 @@ Chạy lần lượt để tránh tranh chấp tài nguyên. Mỗi benchmark dù
 <details>
 <summary>Chạy API local, gửi giao dịch mẫu và kiểm tra replay</summary>
 
-Sau khi đóng gói artifact, nạp `FRAUD_POSTGRES_PASSWORD` và `FRAUD_DATABASE_URL` từ nguồn secret. URL trong mạng Compose dùng driver `postgresql+asyncpg`, user và database `fraud`, host `postgres` và cổng `5432`. Compose truyền URL này vào backend và đặt `FRAUD_REDIS_URL=redis://redis:6379/0`. PostgreSQL và Redis không mở cổng host.
+Sau khi đóng gói artifact, nạp `FRAUD_POSTGRES_PASSWORD`, `FRAUD_DATABASE_URL` và `FRAUD_ADMIN_TOKEN` từ nguồn secret. URL trong mạng Compose dùng driver `postgresql+asyncpg`, user và database `fraud`, host `postgres` và cổng `5432`. Compose truyền URL này vào backend và đặt `FRAUD_REDIS_URL=redis://redis:6379/0`. PostgreSQL và Redis không mở cổng host.
 
 ```powershell
 docker build -f infra/Dockerfile.backend -t fintech-fraud-shield/backend:local .
@@ -176,7 +180,7 @@ $body = @{
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/scoring -ContentType "application/json" -Headers @{"Idempotency-Key" = "wave03-demo-001"} -Body $body
 ```
 
-Kiểm tra `/healthz`, `/readyz`, `/metrics` và `GET /v1/models`. Khi cấu hình `FRAUD_ADMIN_TOKEN` ở local, các route quản trị cũng yêu cầu `X-Admin-Token`.
+Kiểm tra `/healthz`, `/readyz`, `/metrics` và `GET /v1/models`. Mặc định startup yêu cầu `FRAUD_ADMIN_TOKEN` cả ở local. Khi chạy trực tiếp ngoài Compose, chỉ tắt xác thực ở môi trường phát triển riêng bằng `FRAUD_REQUIRE_ADMIN_TOKEN=false` và bỏ biến token.
 
 Tắt môi trường local bằng `docker compose -f infra/docker-compose.yml --profile core down`.
 
@@ -232,21 +236,16 @@ Bộ test v2.1 cần có bằng chứng Validation đã khóa trong `ml/data/pro
 
 </details>
 
-## 8. Giới hạn hiện tại và lộ trình v3.0
+## 8. Vận hành v3.0 và giới hạn
 
-| Giới hạn đã biết | Hệ quả vận hành |
+| Cơ chế | Hệ quả vận hành |
 | --- | --- |
-| [OpenAPI v1.0](contracts/openapi.yaml) chưa khai báo `401/403` cho Rules. [Settings](backend/app/core/config.py) mặc định `require_admin_token=False`. | [Release Compose](infra/docker-compose.release.yml) bắt buộc token. Ngoài release, `admin_token=None` cho phép gọi các route này mà không xác thực. |
-| `fraud:config:token` không có `EX`. | Khi Redis khỏe và `SET` thành công, worker nhận thay đổi ở lần đọc kế tiếp. Nếu `SET` lỗi sau commit, cache cục bộ có thể cũ tối đa 5 giây. Sau đó worker đọc lại PostgreSQL. Key Redis cũ có thể tồn tại lâu hơn. |
-| TX2 vẫn chạy `UPDATE scoring_outbox`. | `tx_cleanup_ms` trung bình 30.726 ms ở c=50. Trong lượt tuần tự, p95 REVIEW trên host ASGI đạt 38.126 ms, sát trần 40 ms. p95 cao nhất trong container 3 worker là 17.261 ms. |
-| `BLOCK` tất định có thể khiến xác suất quan sát bằng 0. | IPS không thể phục hồi nhóm bị chặn toàn bộ. Cần dữ liệu có nhãn từ nhóm đó để đáp ứng điều kiện positivity. |
-| Worker v2.2.0 chiếm 432.52 MB. | [Dockerfile.worker](infra/Dockerfile.worker) còn dùng nhóm `serving` và giữ `libonnxruntime.so.*`. `evidently` còn trong `uv.lock` dù drift hiện dùng NumPy/SciPy. |
+| [OpenAPI v1.1.0](contracts/openapi.yaml) và [Settings](backend/app/core/config.py) | Cả bốn thao tác quản trị yêu cầu token mặc định. Release bắt buộc xác thực. |
+| Lua CAS lưu `config_epoch` với `EX 30` | Chạy migration 0007 trước khi đổi worker. PostgreSQL kiểm tra epoch trong lượt đọc lịch sử. |
+| TX1 và [batcher](backend/app/services/projection_batcher.py) | Dấu `projected` có thể trễ. Theo dõi độ sâu hàng đợi và số lượt bỏ qua. Client retry với cùng khóa khi nhận 503. |
+| [Worker](infra/Dockerfile.worker) dùng nhóm `worker` | Mặc định mỗi relay xả tối đa 500 event/s. Consumer ghi `trace_id` sau commit. Xem [ADR-008](docs/02-architecture/adr/ADR-008-v3-single-tx-slim-worker-and-secure-defaults.md). |
 
-**Ba mục tiêu v3.0 đang đề xuất**
-
-1. **Single-TX 400+ RPS** — thử giảm chi phí TX2 và đo lại với WAL bền vững, giữ nguyên kiểm tra idempotency và khả năng phục hồi outbox.
-2. **Secure-by-Default + Slim Worker + CI** — đồng bộ OpenAPI, mặc định yêu cầu xác thực, tách dependency worker và kiểm tra image trong CI.
-3. **Bounded Exploration IPS** — đánh giá phương án thu thập nhãn với xác suất thăm dò 1–2% trong cohort được phê duyệt, có giới hạn rủi ro. Mức này thấp hơn sàn propensity 0.05 hiện tại, nên cần đánh giá độ lệch do cắt trọng số.
+Chính sách `BLOCK` tất định có thể khiến xác suất quan sát bằng 0. IPS cần nhãn ở nhóm này. PR-17 sẽ xem xét exploration có giới hạn rủi ro. Đề xuất 1–2% thấp hơn sàn propensity 0,05 hiện tại nên cần đánh giá độ lệch do cắt trọng số.
 
 ## 9. Tài liệu
 

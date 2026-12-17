@@ -29,6 +29,26 @@ def full_projection(counts, n):
     return counts == f"{n}|{n}|{n}"
 
 
+def batch_ratio(before, after, expected):
+    rows, flushes, dropped = (end - start for start, end in zip(before, after, strict=True))
+    if rows != expected or not 0 < flushes <= rows or dropped:
+        raise ValueError(f"Incomplete projection evidence: {rows=} {flushes=} {dropped=} {expected=}")
+    return rows / flushes
+
+
+def batch_counts(conn):
+    conn.request("GET", "/metrics")
+    response = conn.getresponse()
+    if response.status != 200:
+        raise RuntimeError("Unable to scrape batch metrics")
+    counters = {}
+    for line in response.read().decode("utf-8").splitlines():
+        if line.startswith("fraud_projection_batcher_"):
+            name, value = line.split()
+            counters[name] = int(float(value))
+    return tuple(counters[f"fraud_projection_batcher_{name}_total"] for name in ("rows", "flushes", "dropped"))
+
+
 def summarize(row, elapsed):
     # Partition each request before aggregation. Hold and lag overlap the timed phases.
     row["total_http_ms"] = elapsed
@@ -121,6 +141,7 @@ async def disk_client(args):
                 print("CLOSED", level, "max_connections", maximum, flush=True)
                 with ThreadPoolExecutor(max_workers=level) as pool:
                     for phase, n in (("warm", args.warmup), ("load", args.requests_per_level)):
+                        before = batch_counts(probe)
                         peak = waiting = 0
                         start = perf_counter_ns()
                         tasks = asyncio.gather(
@@ -144,11 +165,22 @@ async def disk_client(args):
                         if len(records) != n:
                             raise ValueError("Incomplete disk workload")
                         failed |= not disk_ok(errors, degraded, peak, args.pool_cap)
+                        # Scrape outside both timed regions. Do not count the warm-up tail in load.
+                        for _ in range(50):
+                            after = batch_counts(probe)
+                            if after[0] - before[0] >= n or any(errors) or any(degraded):
+                                break
+                            await asyncio.sleep(0.02)
                         if phase == "load":
+                            if not any(errors) and not any(degraded):
+                                ratio = batch_ratio(before, after, n)
+                                print("UNNEST", level, n, after[1] - before[1], round(ratio, 4), flush=True)
                             if args.profile:
                                 for row, elapsed_ms in zip(profiles, times, strict=True):
                                     if row:
                                         summarize(row, elapsed_ms)
+                                        if row["write_scopes"] != 1 or row["tx2_ms"] != 0:
+                                            raise RuntimeError("Unexpected scoring write transaction")
                                 keys = sorted(set().union(*profiles))
                                 stats = {
                                     k: np.percentile([r.get(k, 0) for r in profiles], [50, 95]).round(4).tolist()
@@ -531,7 +563,7 @@ def container(args):
             for _ in range(20):
                 counts = query("""SELECT count(*),count(*) FILTER (WHERE projected),
                     (SELECT count(*) FROM shadow_predictions) FROM scoring_outbox""")
-                if counts.endswith("|" + str(n)):
+                if full_projection(counts, n):
                     break
                 time.sleep(0.25)
             print("outbox/projected/shadow", counts, flush=True)

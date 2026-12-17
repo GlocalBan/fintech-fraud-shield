@@ -2,7 +2,18 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, UniqueConstraint, func, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -26,6 +37,7 @@ class ModelVersion(Base):
         Index("model_one_challenger", "state", unique=True, postgresql_where=text("state = 'CHALLENGER'")),
     )
 
+    config_epoch: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     model_version: Mapped[str] = mapped_column(String(128), primary_key=True)
     state: Mapped[str] = mapped_column(String(16), server_default="CANDIDATE")
     schema_hash: Mapped[str] = mapped_column(String(64))

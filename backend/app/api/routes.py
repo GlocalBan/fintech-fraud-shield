@@ -14,7 +14,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import ModelVersion, RiskRule
@@ -119,7 +119,9 @@ async def scoring(body: ScoreRequest, request: Request, response: Response):
     # PostgreSQL JSONB reorders object keys. Emit identical bytes on first delivery and replay.
     started = perf_counter()
     state = ready(request)
-    result, degraded, audit = await scoring_service.score(state, body, request.state.idempotency_key)
+    result, degraded, audit = await scoring_service.score(
+        state, body, request.state.idempotency_key, request.state.traceparent
+    )
     state.scoring_metrics.record(result, degraded, audit, perf_counter() - started, state.store.breaker.state)
     response.headers["X-Fraud-Degraded-Mode"] = str(degraded).lower()
     if "venn_abers_width" in audit:
@@ -144,12 +146,13 @@ async def change_case(case_id: Opaque, body: Change, request: Request):
 
 def _require_admin_token(request: Request) -> None:
     token = request.app.state.settings.admin_token
-    if token is not None:
+    if request.app.state.settings.require_admin_token or token is not None:
         values = request.headers.getlist("X-Admin-Token")
         if not values:
             raise HTTPException(401)
         if (
-            len(values) != 1
+            token is None
+            or len(values) != 1
             or not values[0]
             or not secrets.compare_digest(values[0].encode("utf-8"), token.get_secret_value().encode("utf-8"))
         ):
@@ -164,6 +167,9 @@ async def rules(request: Request):
         return [scoring_service.rule_dict(r) for r in rows]
 
 
+BUMP_EPOCH = text("UPDATE model_versions SET config_epoch=nextval('fraud_config_epoch_seq') WHERE state='CHAMPION'")
+
+
 @router.put("/rules/{rule_id}")
 async def put_rule(rule_id: Opaque, body: Rule, request: Request):
     _require_admin_token(request)
@@ -172,9 +178,11 @@ async def put_rule(rule_id: Opaque, body: Rule, request: Request):
     values = body.model_dump()
     values["predicates"] = values.pop("all")
     async with ready(request).db.transaction() as session:
+        await model_service.lock_models(session)
         await session.execute(
             insert(RiskRule).values(**values).on_conflict_do_update(index_elements=["rule_id"], set_=values)
         )
+        await session.execute(BUMP_EPOCH)
     await request.app.state.config.changed()
     return body
 
@@ -192,6 +200,7 @@ async def promote(version: Opaque, event: Literal["promote", "rollback"], reques
     state = ready(request)
     async with state.db.transaction() as session:
         result = await model_service.swap(session, state.registry, version, rollback=event == "rollback")
+        await session.execute(BUMP_EPOCH)
     # A failed commit must leave the previous snapshot intact.
     state.registry.active_snapshot = None
     if hasattr(state, "config"):
