@@ -8,7 +8,7 @@ from time import perf_counter_ns
 
 from sqlalchemy import event
 
-_current = ContextVar("phase_sample", default=None)
+_current: ContextVar[dict[str, float] | None] = ContextVar("phase_sample", default=None)
 
 
 @contextmanager
@@ -87,7 +87,7 @@ def install(state):
         with phase("session_close_ms"):
             await close(session)
 
-    AsyncSession.close = timed_close
+    AsyncSession.close = timed_close  # type: ignore[method-assign]  # process-local profiling hook
     wrap(pool, "_return_conn", "pool_checkin_ms")
     wrap(pool, "connect", "pool_checkout_ms")
     wrap(engine.dialect, "do_commit", "tx_commit_ms")
@@ -112,7 +112,7 @@ def install(state):
                 return await to_thread(fn, *args, **kwargs)
         return await to_thread(fn, *args, **kwargs)
 
-    asyncio.to_thread = dispatched
+    asyncio.to_thread = dispatched  # type: ignore[assignment]  # process-local dispatch probe
     state.store.lookup = timed_lookup
     wrap(state.registry, "predict", "onnx_infer")
     wrap(state.registry, "reasons", "shap")
@@ -154,6 +154,8 @@ def profiled(app):
         row.update(sql=0, write_scopes=0, tx2_ms=0.0, session_close_ms=0.0, pool_checkin_ms=0.0)
         start = perf_counter_ns()
         loop = asyncio.get_running_loop()
+
+        timer: asyncio.TimerHandle
 
         def sample(target):
             nonlocal timer

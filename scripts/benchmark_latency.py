@@ -80,7 +80,7 @@ async def disk_client(args):
     from concurrent.futures import ThreadPoolExecutor
     from http.client import HTTPConnection, HTTPException
 
-    import asyncpg
+    import asyncpg  # type: ignore[import-untyped]
 
     db = await asyncpg.connect(os.environ["FRAUD_DATABASE_URL"].replace("postgresql+asyncpg:", "postgresql:"))
     maximum = int(await db.fetchval("SHOW max_connections"))
@@ -324,13 +324,24 @@ async def workload(args, request, *, admin_token: str | None = None):
 
 
 async def measure(settings, args):
+    import secrets
+
     import httpx
+    from pydantic import SecretStr
 
     from backend.app.core.config import Settings
     from backend.app.main import create_app
     from scripts.latency_probe import profiled
 
-    app = create_app(settings.model_copy(update={"model_artifacts_dir": Settings().model_artifacts_dir}))
+    app = create_app(
+        settings.model_copy(
+            update={
+                "model_artifacts_dir": Settings().model_artifacts_dir,
+                "exploration_rate": 0.03,
+                "exploration_salt": SecretStr(secrets.token_hex(32)),
+            }
+        )
+    )
     transport = httpx.ASGITransport(app=profiled(app) if args.profile else app)
     async with (
         app.router.lifespan_context(app),
@@ -449,6 +460,7 @@ def container(args):
         "FRAUD_BACKEND_IMAGE": tag,
         "FRAUD_DATABASE_URL": f"postgresql+asyncpg://fraud:{password}@postgres:5432/fraud",
         "FRAUD_ADMIN_TOKEN": secrets.token_hex(24),
+        "FRAUD_EXPLORATION_SALT": secrets.token_hex(32),
     }
 
     def docker(*cmd, document=None, allowed=(0,)):
@@ -456,7 +468,12 @@ def container(args):
             ["docker", *cmd], env=env, encoding="utf-8", input=document, capture_output=True, timeout=180, check=False
         )
         if p.returncode not in allowed:
-            error = p.stderr[-800:].replace(password, "***").replace(env["FRAUD_ADMIN_TOKEN"], "***")
+            error = (
+                p.stderr[-800:]
+                .replace(password, "***")
+                .replace(env["FRAUD_ADMIN_TOKEN"], "***")
+                .replace(env["FRAUD_EXPLORATION_SALT"], "***")
+            )
             raise RuntimeError(f"Docker {cmd[0]} exit={p.returncode} {error}")
         return p
 
@@ -478,6 +495,7 @@ def container(args):
             "'--host','0.0.0.0','--port','8000','--no-access-log','--workers',os.environ['FRAUD_UVICORN_WORKERS'])"
         )
         backend = json.dumps({"command": ["python", "-c", loader]})
+        assert config is not None
         config = config.replace("services:\n", "services:\n  backend: " + backend + "\n", 1)
 
     def compose(*cmd):
@@ -618,8 +636,8 @@ def main():
         return container(args)
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(root), str(root / "tests")]
-    from conftest import _compose_stack
-    from test_scoring_acid_and_locks import scoring_stack
+    from conftest import _compose_stack  # type: ignore[import-not-found]  # tests added above
+    from test_scoring_acid_and_locks import scoring_stack  # type: ignore[import-not-found]
 
     with scoring_stack(_compose_stack) as settings:
         return asyncio.run(measure(settings, args))

@@ -32,6 +32,20 @@ def request(method, path, expected, data=None, headers=None):
         )
         reply = conn.getresponse()
         body = json.loads(reply.read())
+        if path == "scoring":
+            assert set(body) == {
+                "transaction_id",
+                "decision",
+                "model_version",
+                "schema_hash",
+                "latency_ms",
+                "calibrated_prob",
+            }
+            assert not any(
+                field in key.lower().replace("-", "_")
+                for key in reply.headers
+                for field in ("is_explored", "logged_propensity", "raw_decision")
+            )
         if reply.status != expected:
             raise RuntimeError(f"{method} {path} expected {expected}, received {reply.status}")
         return body, reply.getheader("traceparent")
@@ -60,6 +74,120 @@ def smoke():
     print("HTTP", trace)
 
 
+def exploration_smoke():
+    """Use locked Champion weights, real velocity and a private throwaway salt."""
+    import hashlib
+    import hmac
+
+    salt = os.environ["FRAUD_EXPLORATION_SALT"].encode("utf-8")
+    assert float(os.environ["FRAUD_EXPLORATION_RATE"]) == 0.03
+
+    def send(data):
+        body, _ = request("POST", "scoring", 200, data, {"Idempotency-Key": data["external_tx_id"]})
+        return body
+
+    def selected(prefix):
+        for i in range(10000):
+            key = f"{prefix}-{i}"
+            digest = hmac.new(salt, key.encode("utf-8"), hashlib.sha256).digest()
+            if int.from_bytes(digest[:8], "big") / (1 << 64) < 0.03:
+                return key
+        raise RuntimeError("No fixture in the exploration bucket")
+
+    seed = payload("velocity-seed")
+    seed.update(device_id="fixture-device", card_uid="card_1500_addr_missing")
+    seed["features"].update(ProductCD="C", card1=1500, addr1=None, P_emaildomain="gmail.com")
+    send(seed)
+    chosen = {
+        **seed,
+        "external_tx_id": selected("bounded"),
+        "tx_timestamp": "2026-12-01T11:00:01Z",
+        "amount": 150,
+        "features": {**seed["features"], "TransactionAmt": 150},
+    }
+    a = send(chosen)
+    assert a["decision"] == "REVIEW" and send(chosen) == a
+    rule = {
+        "rule_id": "HARD_BLOCK",
+        "priority": 0,
+        "enabled": True,
+        "action": "BLOCK",
+        "all": [{"field": "amount", "op": "gte", "value": 150}],
+    }
+    request("PUT", "rules/HARD_BLOCK", 200, rule, {"X-Admin-Token": os.environ["FRAUD_ADMIN_TOKEN"]})
+    assert send({**chosen, "external_tx_id": selected("deny")})["decision"] == "BLOCK"
+    print("HTTP exploration review, identical JSON retry, hard block, private fields=0")
+
+
+def paired_metrics():
+    from prometheus_client.parser import text_string_to_metric_families
+
+    conn = HTTPConnection("127.0.0.1", 8000, timeout=10)
+    try:
+        conn.request("GET", "/metrics")
+        response = conn.getresponse()
+        assert response.status == 200
+        names = (
+            "fraud_exploration_eligible_total",
+            "fraud_exploration_routed_total",
+            "fraud_exploration_propensity_min",
+            "fraud_shadow_disagreement_total",
+            "fraud_shadow_score_abs_diff_count",
+            "fraud_shadow_score_abs_diff_sum",
+            "fraud_shadow_decision_agreement_ratio",
+        )
+        values = {
+            s.name: s.value
+            for family in text_string_to_metric_families(response.read().decode("utf-8"))
+            for s in family.samples
+            if s.name in names
+        }
+    finally:
+        conn.close()
+    assert values[names[0]] >= 1 and values[names[1]] >= 1 and values[names[2]] == 0.03
+    assert values[names[4]] == 4 and values[names[5]] > 0 and values[names[6]] == 1 - values[names[3]] / 4
+    print(json.dumps(values))
+
+
+def verify_replay(sql, probe):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from ml.src.chronon_consistency import SNAPSHOT_QUERY, compare_snapshots
+
+    print(probe("exploration_smoke()"), flush=True)
+    audit = sql("""SELECT split_part(t.external_tx_id,'-',1),f.raw_decision,f.decision,
+        f.is_explored,f.logged_propensity,c.case_source,f.exploration_policy_version IS NOT NULL
+        FROM transactions t JOIN fraud_predictions f ON f.transaction_id=t.id
+        JOIN review_cases c ON c.transaction_id=t.id
+        WHERE t.external_tx_id LIKE 'bounded-%' OR t.external_tx_id LIKE 'deny-%'
+        ORDER BY t.external_tx_id""")
+    print(audit, flush=True)
+    assert audit.splitlines() == ["bounded|BLOCK|REVIEW|t|0.03|exploration|t", "deny|BLOCK|BLOCK|f|1|policy|f"]
+    for _ in range(25):
+        if sql("SELECT count(*) FROM shadow_predictions") == "4":
+            break
+        time.sleep(0.2)
+    print(probe("paired_metrics()"), flush=True)
+    records = [json.loads(line) for line in sql(SNAPSHOT_QUERY).splitlines()]
+    assert len(records) == 4
+    size = max(len(json.dumps(row["_chronon_snapshot"]).encode("utf-8")) for row in records)
+    result = compare_snapshots(records)
+    print(
+        result["status"],
+        "rows",
+        result["rows"],
+        "columns",
+        len(result["columns"]),
+        "max_abs_diff",
+        result["max_abs_diff"],
+        "max snapshot bytes",
+        size,
+        flush=True,
+    )
+    assert size < 1024 and result["status"] == "CHRONON_PARITY_PASS"
+
+
 def transitions():
     result = authorized("POST", "models/eligible-copy/promote")
     assert result["champion"]["model_version"] == "eligible-copy"
@@ -68,7 +196,7 @@ def transitions():
 
 
 async def kafka():
-    from aiokafka import AIOKafkaConsumer
+    from aiokafka import AIOKafkaConsumer  # type: ignore[import-untyped]
 
     async with AIOKafkaConsumer(
         "transactions.scored",
@@ -80,6 +208,7 @@ async def kafka():
         record = await asyncio.wait_for(consumer.getone(), timeout=30)
         assert record.key == b"e2e"
         data = json.loads(record.value)
+        assert not any(key.startswith("_") for key in data)
         assert data["event_id"] == data["transaction_id"]
         print(dict(record.headers)["traceparent"].decode("ascii"))
 
@@ -174,6 +303,7 @@ def main():
         **os.environ,
         "FRAUD_POSTGRES_PASSWORD": password,
         "FRAUD_ADMIN_TOKEN": token,
+        "FRAUD_EXPLORATION_SALT": secrets.token_hex(32),
         "COMPOSE_PROJECT_NAME": project,
         "COMPOSE_DISABLE_ENV_FILE": "1",
         "FRAUD_DATABASE_URL": f"postgresql+asyncpg://fraud:{password}@postgres:5432/fraud",
@@ -187,7 +317,12 @@ def main():
             ["docker", *cmd], encoding="utf-8", input=document, capture_output=True, env=env, check=False, timeout=180
         )
         if p.returncode:
-            detail = (p.stdout[-400:] + " " + p.stderr[-1000:]).replace(password, "***").replace(token, "***")
+            detail = (
+                (p.stdout[-400:] + " " + p.stderr[-1000:])
+                .replace(password, "***")
+                .replace(token, "***")
+                .replace(env["FRAUD_EXPLORATION_SALT"], "***")
+            )
             raise RuntimeError(f"{cmd[0]} {p.returncode} " + detail)
         return p.stdout.strip()
 
@@ -238,6 +373,8 @@ def main():
         else:
             raise RuntimeError("Missing committed consumer trace")
         print("HTTP = TX1 = Kafka = consumer", trace, flush=True)
+
+        verify_replay(sql, probe)
 
         # Saturate all three workers independently of the benchmark defaults.
         env.update(FRAUD_ADMISSION_MIN="33", FRAUD_ADMISSION_INITIAL="33", FRAUD_ADMISSION_MAX="33")

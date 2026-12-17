@@ -67,7 +67,9 @@ async def lifespan(app: FastAPI):
                 async with db.transaction() as session:
                     await sync_active_bundle_registry(session, state.registry)
                 state.config = ConfigCache(db, state.registry, state.store)
-                shadow = state.shadow = ShadowRunner(db.sessions, state.registry, state.shadow_errors)
+                shadow = state.shadow = ShadowRunner(
+                    db.sessions, state.registry, state.shadow_errors, state.scoring_metrics
+                )
                 batcher = state.projection_batcher = AsyncProjectionBatcher(db, state.scoring_metrics)
                 batcher.start()
                 state.error = None

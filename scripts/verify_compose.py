@@ -21,7 +21,7 @@ BY_PROFILE = {"core": 3072, "mlops": 768, "full": 1792}
 def compose(args, output):
     env = {**os.environ, "COMPOSE_DISABLE_ENV_FILE": "1", "FRAUD_POSTGRES_PASSWORD": "",
            "FRAUD_DATABASE_URL": "postgresql+asyncpg://postgres/fraud",
-           "FRAUD_ADMIN_TOKEN": secrets.token_hex(24)}
+           "FRAUD_ADMIN_TOKEN": secrets.token_hex(24), "FRAUD_EXPLORATION_SALT": secrets.token_hex(32)}
     process = subprocess.Popen(
         ["docker", "compose", *args, "config", *output],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
@@ -49,18 +49,28 @@ def main():
     compose(BASE, ["--quiet"])
     missing = subprocess.run(
         ["docker", "compose", *RELEASE, "config", "--quiet"], cwd=ROOT, encoding="utf-8",
-        env={**os.environ, "COMPOSE_DISABLE_ENV_FILE":"1", "FRAUD_ADMIN_TOKEN":"",
+        env={**os.environ, "COMPOSE_DISABLE_ENV_FILE":"1", "FRAUD_ADMIN_TOKEN":"", "FRAUD_EXPLORATION_SALT":secrets.token_hex(32),
              "FRAUD_DATABASE_URL":"postgresql+asyncpg://postgres/fraud"},
         timeout=COMMAND_TIMEOUT_SEC, capture_output=True, check=False,
     )
     require(missing.returncode != 0 and "FRAUD_ADMIN_TOKEN" in missing.stderr,
             "Release must reject an empty FRAUD_ADMIN_TOKEN")
+    no_salt = subprocess.run(
+        ["docker", "compose", *RELEASE, "config", "--quiet"], cwd=ROOT, encoding="utf-8",
+        env={**os.environ, "COMPOSE_DISABLE_ENV_FILE":"1", "FRAUD_ADMIN_TOKEN":secrets.token_hex(24),
+             "FRAUD_EXPLORATION_SALT":"", "FRAUD_DATABASE_URL":"postgresql+asyncpg://postgres/fraud"},
+        timeout=COMMAND_TIMEOUT_SEC, capture_output=True, check=False,
+    )
+    require(no_salt.returncode != 0 and "FRAUD_EXPLORATION_SALT" in no_salt.stderr,
+            "Release must reject an empty FRAUD_EXPLORATION_SALT")
     compose(RELEASE, ["--quiet"])
     dev = json.loads(compose(BASE, ["--format", "json"]))["services"]
     release = json.loads(compose(RELEASE, ["--format", "json"]))["services"]
     limits=LIMITS | WORKERS
     require(dev.keys() == LIMITS.keys() and release.keys()==limits.keys(),"Missing or unexpected Compose service")
     auth=release["backend"]["environment"]
+    require(auth.get("FRAUD_EXPLORATION_RATE")=="0.03" and len(auth.get("FRAUD_EXPLORATION_SALT") or "")>=16,
+            "Release must configure bounded exploration")
     require(auth.get("FRAUD_REQUIRE_ADMIN_TOKEN")=="true" and len(auth.get("FRAUD_ADMIN_TOKEN") or "")>=16,
             "Release backend must enforce admin credentials")
     for name in WORKERS:

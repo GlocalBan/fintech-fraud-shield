@@ -119,7 +119,7 @@ uv run --locked --all-groups pytest -v tests/ --tb=short
 <details>
 <summary>Khởi động và dừng Release Compose</summary>
 
-Nạp `FRAUD_POSTGRES_PASSWORD`, `FRAUD_DATABASE_URL` và `FRAUD_ADMIN_TOKEN` từ nguồn secret trong hồ sơ người dùng. URL dùng driver `postgresql+asyncpg`, host `postgres:5432`, user và database `fraud`. Token ngẫu nhiên có ít nhất 16 ký tự ASCII in được, không có khoảng trắng. Giữ secret ngoài Git và log.
+Nạp `FRAUD_POSTGRES_PASSWORD`, `FRAUD_DATABASE_URL`, `FRAUD_ADMIN_TOKEN` và `FRAUD_EXPLORATION_SALT` từ nguồn secret trong hồ sơ người dùng. Dùng salt ngẫu nhiên riêng ít nhất 16 ký tự, không có khoảng trắng, giống nhau trên mọi worker. Áp dụng migration `0008` trước khi khởi động backend mới. URL dùng driver `postgresql+asyncpg`, host `postgres:5432`, user và database `fraud`. Token ngẫu nhiên có ít nhất 16 ký tự ASCII in được, không có khoảng trắng. Giữ secret ngoài Git và log.
 
 ```powershell
 docker build -f infra/Dockerfile.backend -t fintech-fraud-shield/backend:local .
@@ -143,6 +143,9 @@ docker compose -p fraud-release -f infra/docker-compose.release.yml down
 <summary>Benchmark và kiểm thử drift nghiêm ngặt</summary>
 
 ```powershell
+uv run --locked --all-groups pytest -W error -v tests/test_v3_exploration_and_monitoring.py tests/test_v3_systems_platform.py
+uv run --locked --all-groups python scripts/verify_platform.py
+uv run --locked --all-groups python scripts/ml_test_score_audit.py --json
 uv run --locked --all-groups pytest -W error -v tests/test_stream_replay.py tests/test_drift_monitor.py
 uv run --locked --all-groups python scripts/benchmark_latency.py --mode container --samples 100 --runs 3 --warmup 10 --threshold-ms 40 --outage-drill
 uv run --locked --all-groups python scripts/benchmark_latency.py --mode asgi --samples 100 --runs 3 --warmup 10 --threshold-ms 40
@@ -245,7 +248,11 @@ Bộ test v2.1 cần có bằng chứng Validation đã khóa trong `ml/data/pro
 | TX1 và [batcher](backend/app/services/projection_batcher.py) | Dấu `projected` có thể trễ. Theo dõi độ sâu hàng đợi và số lượt bỏ qua. Client retry với cùng khóa khi nhận 503. |
 | [Worker](infra/Dockerfile.worker) dùng nhóm `worker` | Mặc định mỗi relay xả tối đa 500 event/s. Consumer ghi `trace_id` sau commit. Xem [ADR-008](docs/02-architecture/adr/ADR-008-v3-single-tx-slim-worker-and-secure-defaults.md). |
 
-Chính sách `BLOCK` tất định có thể khiến xác suất quan sát bằng 0. IPS cần nhãn ở nhóm này. PR-17 sẽ xem xét exploration có giới hạn rủi ro. Đề xuất 1–2% thấp hơn sàn propensity 0,05 hiện tại nên cần đánh giá độ lệch do cắt trọng số.
+### PR-17 · Exploration và giám sát
+
+Local mặc định tắt exploration. Release đặt `FRAUD_EXPLORATION_RATE=0.03` cho các giao dịch tối đa 150 USD bị model chặn. HMAC chọn khoảng 3% trong nhóm đủ điều kiện để đưa sang REVIEW. Hard rule giữ nguyên. TX1 lưu propensity của hành động đã phục vụ và snapshot 16 cột. HTTP và Kafka không chứa snapshot. Bất đồng Shadow dùng quyết định trước exploration.
+
+[ADR-009](docs/02-architecture/adr/ADR-009-v3-bounded-exploration-7proxy-drift-and-chronon-parity.md) mô tả cách vận hành, kết quả benchmark và giới hạn của DR, CUPED, GST. [Scorecard](docs/04-ml-reports/ml-test-score-v3.md) phân biệt kiểm tra tự động với bằng chứng production còn thiếu. Smoke cần hai image local và môi trường có nhóm ML để replay DuckDB. Audit so sánh cần tag local `v2.2.1`.
 
 ## 9. Tài liệu
 

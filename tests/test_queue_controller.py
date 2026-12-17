@@ -57,7 +57,7 @@ def test_queue_roundtrip(stack):
         try:
             async with db.session() as session:
                 revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
-                assert revision.startswith("0007" if present else "0005")
+                assert revision.startswith("0008" if present else "0005")
                 rows = (
                     await session.execute(
                         text("""SELECT column_name, is_nullable,column_default::float
@@ -79,7 +79,7 @@ def test_queue_roundtrip(stack):
         command.upgrade(cfg, "head")
     asyncio.run(check(True))
     command.check(cfg)
-    print("0007 -> 0005 -> head defaults 0/4, Alembic check passed")
+    print("0008 -> 0005 -> head defaults 0/4, Alembic check passed")
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from backend.app.db.models import FraudPrediction, ModelVersion, ReviewCase, ScoringOutbox, Transaction
 from backend.app.ml.serving import weights_of
+from backend.app.services.exploration import evaluate_exploration
 from backend.app.services.model_service import artifact, policy_audit
 from backend.app.services.rule_engine import guard_reason, match_rule
 from shared.feature_spec import EDGE_CAP, SCHEMA_HASH, email_key
@@ -247,6 +248,10 @@ def scoring_write(review):
         model_version="registry_version",
         calibrated_prob="prob",
         decision="action",
+        raw_decision="original_action",
+        is_explored="routed",
+        logged_propensity="propensity",
+        exploration_policy_version="exp_version",
         latency_ms="elapsed",
         feature_vector="vector",
         top_reasons="reasons",
@@ -256,7 +261,10 @@ def scoring_write(review):
     if review:
         writes.append(
             core_insert(cast(Table, ReviewCase.__table__))
-            .from_select(["id", "transaction_id"], select(func.gen_random_uuid(), claim.c.id))
+            .from_select(
+                ["id", "transaction_id", "case_source"],
+                select(func.gen_random_uuid(), claim.c.id, bindparam("source", type_=ReviewCase.case_source.type)),
+            )
             .cte("review")
         )
     return (
@@ -294,7 +302,9 @@ async def predict(config, state, tx, history, degraded, started):
             explanation_components=[k for k, w in zip(("LightGBM", "XGBoost", "TabResNet"), weights, strict=True) if w],
         )
     audit.update(degraded_mode=degraded)
-    action = audit["action"]
+    source = "rule" if rule is not None else "model"
+    assignment = evaluate_exploration(tx.external_tx_id, amount, audit["action"], source, state.settings)
+    action = assignment.decision
     reasons = [] if action == "APPROVE" else await asyncio.to_thread(state.registry.reasons, role, row, action)
     result = {
         "transaction_id": str(tx.id),
@@ -304,7 +314,7 @@ async def predict(config, state, tx, history, degraded, started):
         "model_version": current.model_version,
         "schema_hash": SCHEMA_HASH,
     }
-    return result, shadow, row, rule, queue_lambda, guard, audit, reasons
+    return result, shadow, row, rule, queue_lambda, guard, audit, reasons, assignment
 
 
 async def score(state, body, key, traceparent: str):
@@ -330,7 +340,7 @@ async def score(state, body, key, traceparent: str):
             state.db, state.store, tx, history, owner, state.projection_batcher
         )
         config = await state.config.resolve(token, epoch, db_epoch)
-        result, shadow, row, rule, queue_lambda, guard, audit, reasons = await predict(
+        result, shadow, row, rule, queue_lambda, guard, audit, reasons, assignment = await predict(
             config, state, tx, history, degraded, started
         )
         payload = body.model_dump(mode="json")
@@ -340,6 +350,18 @@ async def score(state, body, key, traceparent: str):
         if leased and perf_counter() - started >= 25:
             raise HTTPException(503)
         action = result["decision"]
+        vector = row[0].tolist()
+        document = {**result, "_policy": audit, "_traceparent": traceparent}
+        if state.settings.chronon_snapshot_enabled:
+            # Preserve the precise float32 input. Replay joins raw columns on transaction_id.
+            document["_chronon_snapshot"] = {
+                "schema_hash": SCHEMA_HASH,
+                "tx_ts": tx.tx_timestamp.isoformat(),
+                "card_uid": tx.card_uid,
+                "amount": float(tx.amount),
+                "features_16": vector,
+            }
+        eligible = assignment.logged_propensity < 1
         async with state.db.transaction() as session:
             claimed = await session.scalar(
                 SCORING_WRITES[action in ("REVIEW", "BLOCK")],
@@ -356,10 +378,15 @@ async def score(state, body, key, traceparent: str):
                     "prob": result["calibrated_prob"],
                     "action": action,
                     "elapsed": result["latency_ms"],
-                    "vector": row[0].tolist(),
+                    "vector": vector,
+                    "original_action": audit["action"],
+                    "routed": assignment.is_explored,
+                    "propensity": assignment.logged_propensity,
+                    "exp_version": state.settings.exploration_policy_version if eligible else None,
+                    "source": "exploration" if assignment.is_explored else "policy",
                     "reasons": reasons,
                     "fingerprint": fingerprint,
-                    "document": {**result, "_policy": audit, "_traceparent": traceparent},
+                    "document": document,
                     "queue_price": audit["queue_lambda"],
                     "review_cost": audit["effective_review_ops_cost"],
                 },
@@ -379,11 +406,13 @@ async def score(state, body, key, traceparent: str):
                 state.db, state.store, Transaction.id == event.transaction_id, state.projection_batcher
             )
             return (
-                {k: v for k, v in event.payload.items() if k not in ("_policy", "_shadow", "_traceparent")},
+                {k: event.payload[k] for k in result},
                 bool(prior.get("degraded_mode")) or not repaired,
                 prior,
             )
 
+        if eligible:
+            state.scoring_metrics.exploration(assignment)
         try:
             if not degraded:
                 degraded = await state.store.velocity(**history_args(tx), decision=action, owner=owner) is None
@@ -404,6 +433,7 @@ async def score(state, body, key, traceparent: str):
                         rule,
                         queue_lambda,
                         guard,
+                        (audit["action"], float(result["calibrated_prob"])),
                     )
                 except Exception:  # noqa: BLE001 - cannot invalidate a committed score
                     state.shadow.failed()

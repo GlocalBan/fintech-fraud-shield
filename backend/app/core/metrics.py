@@ -3,6 +3,7 @@
 import os
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest, multiprocess
+from prometheus_client.core import GaugeMetricFamily
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 STATES = {"CLOSED": 0, "OPEN": 1, "HALF_OPEN": 2}
@@ -20,6 +21,25 @@ class ScoringMetrics:
             "fraud_projection_batcher_queue_depth", "Queued markers", multiprocess_mode="livesum", registry=registry
         )
         self.rejected = Counter("fraud_admission_rejected_total", "Requests shed before scoring", registry=registry)
+        self.eligible = Counter("fraud_exploration_eligible_total", "Committed randomized blocks", registry=registry)
+        self.routed = Counter("fraud_exploration_routed_total", "Committed exploration reviews", registry=registry)
+        self.minimum = Gauge(
+            "fraud_exploration_propensity_min",
+            "Minimum served action propensity, one before traffic",
+            registry=registry,
+            multiprocess_mode="livemin",
+        )
+        self.lowest = 1.0
+        self.minimum.set(1)
+        self.disagreement = Counter(
+            "fraud_shadow_disagreement_total", "Different pre-exploration actions", registry=registry
+        )
+        self.score_gap = Histogram(
+            "fraud_shadow_score_abs_diff",
+            "Absolute score gap on persisted pairs",
+            registry=registry,
+            buckets=(0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0),
+        )
         self.multi = bool(os.environ.get("PROMETHEUS_MULTIPROC_DIR"))
         self.requests = Counter(
             "fraud_scoring_requests_total",
@@ -67,12 +87,45 @@ class ScoringMetrics:
         if "venn_abers_width" in audit:
             self.width.observe(audit["venn_abers_width"])
 
+    def exploration(self, assignment):
+        self.eligible.inc()
+        if assignment.is_explored:
+            self.routed.inc()
+        if assignment.logged_propensity < self.lowest:
+            self.lowest = assignment.logged_propensity
+            self.minimum.set(self.lowest)
+
+    def compare_shadow(self, active, shadow, score):
+        action, prob = active
+        self.score_gap.observe(abs(prob - score))
+        if action != shadow:
+            self.disagreement.inc()
+
+    def collect(self):
+        # Compute one weighted ratio from global counts, even with uneven traffic per worker.
+        registry = self.registry
+        if self.multi:
+            registry = CollectorRegistry()
+            multiprocess.MultiProcessCollector(registry)
+        pairs = disagreements = 0.0
+        for metric in registry.collect():
+            for sample in metric.samples:
+                if sample.name == "fraud_shadow_score_abs_diff_count":
+                    pairs += sample.value
+                elif sample.name == "fraud_shadow_disagreement_total":
+                    disagreements += sample.value
+            yield metric
+        if pairs:
+            yield GaugeMetricFamily(
+                "fraud_shadow_decision_agreement_ratio",
+                "Agreement across persisted pairs",
+                value=1 - disagreements / pairs,
+            )
+
     def render(self):
-        if not self.multi:
-            return generate_latest(self.registry)
-        registry = CollectorRegistry()
-        multiprocess.MultiProcessCollector(registry)
-        return generate_latest(registry)
+        output = CollectorRegistry()
+        output.register(self)
+        return generate_latest(output)
 
     def close(self):
         if self.multi:

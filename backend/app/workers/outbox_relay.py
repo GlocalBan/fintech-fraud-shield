@@ -87,6 +87,15 @@ async def finish(db, token, acked_ids, failed_ids) -> int:
     return confirmed
 
 
+def _public_payload(value):
+    """Strip private fields before serialization, including nested JSON extensions."""
+    if isinstance(value, dict):
+        return {k: _public_payload(v) for k, v in value.items() if not k.startswith("_")}
+    if isinstance(value, list):
+        return [_public_payload(item) for item in value]
+    return value
+
+
 async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60, *, limiter=None) -> int:
     token, rows = await claim(db, limit, lease_ttl_seconds)
     if not rows:
@@ -95,7 +104,7 @@ async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60
     try:
         async with asyncio.timeout(lease_ttl_seconds):
             for uid, card_uid, payload, queue_lambda, review_cost in rows:
-                event = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow", "_traceparent")}
+                event = _public_payload(payload)
                 event["event_id"] = str(uid)
                 event["metadata"] = {"queue_lambda": queue_lambda, "effective_review_ops_cost": review_cost}
                 if limiter is not None:

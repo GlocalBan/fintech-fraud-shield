@@ -69,6 +69,8 @@ services:
       FRAUD_DB_POOL_SIZE: "${FRAUD_DB_POOL_SIZE:-12}"
       FRAUD_DB_MAX_OVERFLOW: "${FRAUD_DB_MAX_OVERFLOW:-12}"
       PROMETHEUS_MULTIPROC_DIR: /tmp/fraud-metrics
+      FRAUD_EXPLORATION_RATE: "0.03"
+      FRAUD_EXPLORATION_SALT: ${FRAUD_EXPLORATION_SALT:?Set FRAUD_EXPLORATION_SALT}
       FRAUD_REQUIRE_ADMIN_TOKEN: "true"
       FRAUD_ADMIN_TOKEN: ${FRAUD_ADMIN_TOKEN:?Set FRAUD_ADMIN_TOKEN}
     entrypoint: ["/bin/sh", "-ec", 'mkdir -p /tmp/fraud-metrics && rm -f /tmp/fraud-metrics/*.db && exec "$$@"', "--"]

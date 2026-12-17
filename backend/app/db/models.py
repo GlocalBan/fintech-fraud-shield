@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Numeric,
@@ -97,6 +98,12 @@ class FraudPrediction(QueueSnapshot, Base):
     __tablename__ = "fraud_predictions"
     __table_args__ = (
         queue_constraint(__tablename__),
+        CheckConstraint(
+            "raw_decision IN ('APPROVE','REVIEW','BLOCK') AND logged_propensity > 0 AND logged_propensity <= 1 AND "
+            "((is_explored AND raw_decision='BLOCK' AND decision='REVIEW' AND logged_propensity <= 0.05 AND exploration_policy_version IS NOT NULL) "
+            "OR (NOT is_explored AND raw_decision=decision))",
+            name="ck_prediction_exploration",
+        ),
         CheckConstraint("calibrated_prob BETWEEN 0 AND 1", name="ck_fraud_probability"),
         CheckConstraint("decision IN ('APPROVE', 'REVIEW', 'BLOCK')", name="ck_fraud_decision"),
         CheckConstraint("latency_ms > 0 AND latency_ms < 'Infinity'::float8", name="ck_fraud_latency"),
@@ -108,6 +115,10 @@ class FraudPrediction(QueueSnapshot, Base):
     feature_vector: Mapped[list[float] | None] = mapped_column(JSONB)
     top_reasons: Mapped[list[dict[str, object]]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     decision: Mapped[str] = mapped_column(String(8))
+    raw_decision: Mapped[str] = mapped_column(String(16), server_default=FetchedValue())
+    is_explored: Mapped[bool] = mapped_column(server_default=text("false"))
+    logged_propensity: Mapped[float] = mapped_column(server_default=text("1.0"))
+    exploration_policy_version: Mapped[str | None] = mapped_column(String(32))
     latency_ms: Mapped[float]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -126,6 +137,7 @@ class ReviewCase(Base):
     __tablename__ = "review_cases"
     __table_args__ = (
         UniqueConstraint("transaction_id", name="uq_review_cases_transaction_id"),
+        CheckConstraint("case_source IN ('policy','exploration')", name="ck_review_source"),
         CheckConstraint("version >= 1", name="ck_review_case_version"),
         CheckConstraint("state IN ('OPEN', 'IN_REVIEW', 'RESOLVED')", name="ck_review_case_state"),
         Index("ix_review_cases_state_created", "state", "created_at", "id"),
@@ -133,6 +145,7 @@ class ReviewCase(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     transaction_id: Mapped[UUID] = mapped_column(ForeignKey("transactions.id"))
+    case_source: Mapped[str] = mapped_column(String(32), server_default="policy")
     state: Mapped[str] = mapped_column(String(16), server_default="OPEN")
     version: Mapped[int] = mapped_column(server_default="1")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

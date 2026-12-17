@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased] · PR-17 · WAVE_15 · Bounded exploration and monitoring
+
+- Migrate to 0008 and provision a separate `FRAUD_EXPLORATION_SALT` before release. Route 3% of eligible model blocks up to USD 150 to review. Keep hard rules binding and record propensities in TX1.
+- Keep 16-feature snapshots private, strip internal Kafka fields and measure pre-exploration disagreement asynchronously. Check online/offline skew on a disposable release stack.
+- Add offline DR, CUPED, group sequential boundaries and [seven drift diagnostics](docs/04-ml-reports/drift-report.md). The [28-check inventory](docs/04-ml-reports/ml-test-score-v3.md) separates local evidence from production gaps. The 6.5 target and throughput non-regression remain unverified.
+
 ## [Unreleased] · PR-16 · WAVE_14 · Systems v3.0 Core
 
 - Commit scoring in TX1 and acknowledge projections in bounded, ordered UNNEST batches. Keep PostgreSQL durability and the card lock. Apply migration 0007 before rolling out epoch-aware writers.
