@@ -24,7 +24,7 @@ from shared.feature_spec import ROOT
 
 
 @pytest.fixture
-def streaming(compose_stack):
+def streaming(compose_stack, admin_token):
     base = yaml.safe_load((ROOT / "infra/docker-compose.yml").read_text(encoding="utf-8"))["services"]
     services = {}
     for name, port in (("postgres", 5432), ("redis", 6379), ("redpanda", 9092)):
@@ -105,6 +105,8 @@ async def test_live_replay(streaming, tmp_path):
                     )
                 ).one()
 
+        await app.state.shadow.queue.join()
+        await app.state.projection_batcher.flush()
         assert await counts() == (n, n, 0, 0)
 
         async def lose_ack(topic, **kwargs):

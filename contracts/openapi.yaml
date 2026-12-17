@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Fintech Fraud Shield
-  version: '1.0'
+  version: '1.1.0'
 paths:
   /v1/scoring:
     post:
@@ -74,7 +74,10 @@ paths:
   /v1/rules:
     get:
       operationId: listRules
+      security: [{ AdminTokenAuth: [] }]
       responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '200':
           description: List of rules
           content:
@@ -92,12 +95,15 @@ paths:
         schema: { $ref: 'decision-policy.json#/hard_rules/rule_schema/properties/rule_id' }
     put:
       operationId: putRule
+      security: [{ AdminTokenAuth: [] }]
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/Rule' }
       responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '200':
           description: Stored rule whose body rule_id matches the path
           content:
@@ -107,8 +113,62 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/InvalidPayload' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/models/{version}/promote:
+    parameters:
+      - name: version
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/OpaqueId' }
+    post:
+      operationId: promoteModel
+      security: [{ AdminTokenAuth: [] }]
+      responses:
+        '200':
+          description: Active and rollback-ready versions after the transition
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelTransition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidPayload' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/models/{version}/rollback:
+    parameters:
+      - name: version
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/OpaqueId' }
+    post:
+      operationId: rollbackModel
+      security: [{ AdminTokenAuth: [] }]
+      responses:
+        '200':
+          description: Active and rollback-ready versions after the transition
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelTransition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidPayload' }
+        '503': { $ref: '#/components/responses/Unavailable' }
 components:
+  securitySchemes:
+    AdminTokenAuth: { type: apiKey, in: header, name: X-Admin-Token }
   responses:
+    Unauthorized:
+      description: Missing admin token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Empty, invalid or repeated admin token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Problem' }
     BadRequest:
       description: Malformed JSON, missing or invalid header, or invalid pagination
       content:
@@ -130,6 +190,21 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Unavailable' }
   schemas:
+    ModelTransition:
+      type: object
+      required: [champion, challenger]
+      properties:
+        champion: { $ref: '#/components/schemas/ModelVersion' }
+        challenger: { $ref: '#/components/schemas/ModelVersion' }
+    ModelVersion:
+      type: object
+      required: [model_version, state, schema_hash, threshold_review, threshold_block]
+      properties:
+        model_version: { $ref: '#/components/schemas/OpaqueId' }
+        state: { enum: [CHAMPION, CHALLENGER] }
+        schema_hash: { type: string, pattern: '^[a-f0-9]{64}$' }
+        threshold_review: { type: number }
+        threshold_block: { type: number }
     OpaqueId:
       type: string
       pattern: '^[A-Za-z0-9._-]{1,128}$'

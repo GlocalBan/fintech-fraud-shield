@@ -111,6 +111,15 @@ class CircuitBreaker:
         return result
 
 
+CAS = """
+local previous = redis.call('GET',KEYS[1]) or ''
+local epoch = string.match(previous,'^(%d+):')
+local incoming = ARGV[1]
+-- Compare canonical nonnegative decimal strings without Lua's 53-bit limit.
+if epoch and (#epoch > #incoming or (#epoch == #incoming and epoch >= incoming)) then return 0 end
+redis.call('SET',KEYS[1],incoming .. ':' .. ARGV[2],'EX',30)
+return 1
+"""
 CONFIG_KEY = "fraud:config:token"
 PREFIX = "{" + CONFIG_KEY + "}:"
 RELEASE = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end"
@@ -144,6 +153,7 @@ class RedisOnlineStore:
         # redis-py retries EVALSHA after SCRIPT LOAD on NOSCRIPT.
         self._client = client
         self._script = client.register_script(source)
+        self._cas = client.register_script(CAS)
 
     def neutral(self):
         return dict.fromkeys(self._columns, 0.0)
@@ -152,13 +162,15 @@ class RedisOnlineStore:
         operation = self.breaker.call(self.lookup, **kwargs)
         return await self.io.run(operation) if self.io else await operation
 
-    async def publish(self, token, *, replace=False):
-        command = self._client.set if replace else self._client.setnx
+    async def publish(self, token, epoch):
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError("Expected non-negative config epoch")
         try:
-            operation = command(CONFIG_KEY, token)
-            await (self.io.run(operation) if self.io else operation)
+            operation = self._cas(keys=[CONFIG_KEY], args=[str(epoch), token])
+            return bool(await (self.io.run(operation) if self.io else operation))
         except (RedisError, OSError, TimeoutError):
             logger.warning("config_publish_unavailable")
+            return False
 
     async def release(self, card, owner):
         try:
@@ -181,11 +193,9 @@ class RedisOnlineStore:
                 await pool.release(connection)
 
     async def preload(self) -> None:
-        operation = self._client.script_load(self._script.script)
-        if self.io:
-            await self.io.run(operation)
-        else:
-            await operation
+        for script in (self._script, self._cas):
+            operation = self._client.script_load(script.script)
+            await (self.io.run(operation) if self.io else operation)
 
     async def lookup(
         self,
@@ -200,6 +210,7 @@ class RedisOnlineStore:
         read_only: bool = False,
         check_projection: bool = False,
         decision: str | None = None,
+        repair: bool = False,
         owner: str | None = None,
     ) -> dict:
         device = "" if device_id is None else device_id
@@ -232,6 +243,9 @@ class RedisOnlineStore:
             keys.append(PREFIX + "lease:" + card_uid)
             args.extend([""] * (16 - len(args)))
             args.append(owner)
+        if repair:
+            args.extend([""] * (17 - len(args)))
+            args.append(1)
         result = await self._script(keys=keys, args=args)
         if len(result) == 1:
             return {"_busy": True}
@@ -246,8 +260,13 @@ class RedisOnlineStore:
                 if check_projection
                 else {}
             ),
-            **({"_config_token": result[18].decode("utf-8")} if read_only and check_projection else {}),
+            **(
+                {"_config_token": result[18].decode("utf-8"), "_config_epoch": int(result[19])}
+                if read_only and check_projection
+                else {}
+            ),
             **fields,
+            **({"_repaired": bool(result[16])} if repair else {}),
             "card_amt_sum_24h": fields["card_amount_sum_24h"],
             "card_amt_mean_7d": float(result[11]),
             "card_amt_zscore_7d": float(result[12]),

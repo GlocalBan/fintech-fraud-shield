@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
@@ -32,6 +33,13 @@ def docker(*args, env=None, document=None, check=True):
     if check and process.returncode:
         pytest.fail(f"docker {' '.join(args)} exit={process.returncode}: {stderr}")
     return process.returncode, stdout, stderr
+
+
+@pytest.fixture
+def admin_token(monkeypatch):
+    token = secrets.token_hex(24)
+    monkeypatch.setenv("FRAUD_ADMIN_TOKEN", token)
+    return token
 
 
 @pytest.fixture

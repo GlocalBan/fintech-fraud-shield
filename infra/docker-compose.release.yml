@@ -15,6 +15,7 @@ x-worker: &worker
   restart: on-failure
   environment:
     FRAUD_DATABASE_URL: ${FRAUD_DATABASE_URL:?Set FRAUD_DATABASE_URL}
+    OUTBOX_RELAY_MAX_EVENTS_PER_SEC: "${OUTBOX_RELAY_MAX_EVENTS_PER_SEC:-500}"
     FRAUD_KAFKA_BOOTSTRAP: redpanda:9092
   depends_on:
     backend: {condition: service_healthy}
@@ -57,11 +58,19 @@ services:
     extends:
       file: docker-compose.yml
       service: backend
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.backend
     environment:
+      FRAUD_ADMISSION_MIN: "${FRAUD_ADMISSION_MIN:-16}"
+      FRAUD_ADMISSION_INITIAL: "${FRAUD_ADMISSION_INITIAL:-32}"
+      FRAUD_ADMISSION_MAX: "${FRAUD_ADMISSION_MAX:-64}"
       FRAUD_UVICORN_WORKERS: "${FRAUD_UVICORN_WORKERS:-3}"
       FRAUD_DB_POOL_SIZE: "${FRAUD_DB_POOL_SIZE:-12}"
       FRAUD_DB_MAX_OVERFLOW: "${FRAUD_DB_MAX_OVERFLOW:-12}"
       PROMETHEUS_MULTIPROC_DIR: /tmp/fraud-metrics
+      FRAUD_EXPLORATION_RATE: "${FRAUD_EXPLORATION_RATE:-0.03}"
+      FRAUD_EXPLORATION_SALT: ${FRAUD_EXPLORATION_SALT:?Set FRAUD_EXPLORATION_SALT}
       FRAUD_REQUIRE_ADMIN_TOKEN: "true"
       FRAUD_ADMIN_TOKEN: ${FRAUD_ADMIN_TOKEN:?Set FRAUD_ADMIN_TOKEN}
     entrypoint: ["/bin/sh", "-ec", 'mkdir -p /tmp/fraud-metrics && rm -f /tmp/fraud-metrics/*.db && exec "$$@"', "--"]

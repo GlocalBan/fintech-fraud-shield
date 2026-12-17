@@ -83,8 +83,8 @@ def inspect_python(source, kind):
     for _ in range(len(assignments) + 1):
         previous = len(sessions) + len(factories)
         for node in assignments:
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            targets = {dotted(target) for target in targets} - {""}
+            exprs = node.targets if isinstance(node, ast.Assign) else [node.target]
+            targets = {dotted(target) for target in exprs} - {""}
             if dotted(node.value) in sessions:
                 sessions.update(targets)
             if isinstance(node.value, ast.Call):
@@ -137,7 +137,8 @@ def inspect_python(source, kind):
                 if isinstance(part, ast.Call) and isinstance(part.func, ast.Attribute) and name(part.func) in QUERIES
             ]
             for query in queries if integrity or unique_violation else ():
-                protected = savepoint and any(
+                assert isinstance(query.func, ast.Attribute)
+                protected = savepoint and isinstance(first, ast.AsyncWith) and any(
                     isinstance(item.context_expr.func, ast.Attribute)
                     and dotted(item.context_expr.func.value) == dotted(query.func.value)
                     for item in first.items if isinstance(item.context_expr, ast.Call)

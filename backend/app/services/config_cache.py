@@ -16,6 +16,7 @@ TTL = 5.0
 
 @dataclass(frozen=True)
 class Configuration:
+    epoch: int
     token: str
     expires: float
     models: ActiveSnapshot
@@ -56,28 +57,33 @@ class ConfigCache:
         if "CHALLENGER" in models:
             artifact(models["CHALLENGER"], self.registry)
         snapshot = ActiveSnapshot(revision, current, artifact(current, self.registry), models.get("CHALLENGER"))
-        return Configuration(f"{digest(revision)}:{digest(rules)}", start + TTL, snapshot, rules)
+        return Configuration(
+            next(m.config_epoch for m, _, _ in rows if m.state == "CHAMPION"),
+            f"{digest(revision)}:{digest(rules)}",
+            start + TTL,
+            snapshot,
+            rules,
+        )
 
     async def changed(self):
-        # Admin commit already succeeded. Re-read after publishing in case two workers
-        # completed their DB writes and Redis writes in opposite orders.
+        # Commit succeeded. CAS fences reordered publishers across workers.
         async with self.lock:
             self.current = self.registry.active_snapshot = None
             fresh = await self.read()
-            for _ in range(3):
-                await self.store.publish(fresh.token, replace=True)
-                latest = await self.read()
-                if latest.token == fresh.token:
-                    self.current = latest
-                    return
-                fresh = latest
+            await self.store.publish(fresh.token, fresh.epoch)
+            self.current = fresh
 
-    async def resolve(self, token):
+    async def resolve(self, token, redis_epoch, db_epoch):
         def hit():
             value = self.current
             return (
                 value
-                if (value and value.token == token and asyncio.get_running_loop().time() < value.expires)
+                if (
+                    value
+                    and value.epoch == db_epoch == redis_epoch
+                    and value.token == token
+                    and asyncio.get_running_loop().time() < value.expires
+                )
                 else None
             )
 
@@ -86,12 +92,18 @@ class ConfigCache:
             prior = self.current
             async with self.lock:
                 config = hit()
-                if config is None and not token and self.current is not prior and self.current is not None:
+                if (
+                    config is None
+                    and not token
+                    and self.current is not prior
+                    and self.current is not None
+                    and self.current.epoch == db_epoch
+                ):
                     config = self.current
                 if config is None:
                     config = await self.read()
-                    if token is not None and token != config.token:
-                        await self.store.publish(config.token)
+                    if token is not None and (token != config.token or redis_epoch != config.epoch):
+                        await self.store.publish(config.token, config.epoch)
                     self.current = config
         self.registry.active_snapshot = config.models
         return config

@@ -128,7 +128,7 @@ async def evaluate_shadow(
         select(
             tx.tx_timestamp,
             tx.amount,
-            pred.decision,
+            pred.raw_decision,
             pred.queue_lambda,
             shadow.calibrated_prob,
             sink.observed_label,

@@ -25,8 +25,40 @@ def disk_ok(errors, degraded, peak, capacity=POOL_CAP):
     return not any(errors) and not any(degraded) and 0 < peak < capacity <= 80 and peak <= POOL_CAP
 
 
+def admission_stats(accepted, statuses, elapsed):
+    """Report useful throughput separately from all attempts, including rejections."""
+    ok = sum(accepted)
+    shed = sum(not success and status == 503 for success, status in zip(accepted, statuses, strict=True))
+    return {
+        "accepted": ok,
+        "admission_503": shed,
+        "other_errors": len(accepted) - ok - shed,
+        "success_rps": ok / elapsed,
+    }
+
+
 def full_projection(counts, n):
     return counts == f"{n}|{n}|{n}"
+
+
+def batch_ratio(before, after, expected):
+    rows, flushes, dropped = (end - start for start, end in zip(before, after, strict=True))
+    if rows != expected or not 0 < flushes <= rows or dropped:
+        raise ValueError(f"Incomplete projection evidence: {rows=} {flushes=} {dropped=} {expected=}")
+    return rows / flushes
+
+
+def batch_counts(conn):
+    conn.request("GET", "/metrics")
+    response = conn.getresponse()
+    if response.status != 200:
+        raise RuntimeError("Unable to scrape batch metrics")
+    counters = {}
+    for line in response.read().decode("utf-8").splitlines():
+        if line.startswith("fraud_projection_batcher_"):
+            name, value = line.split()
+            counters[name] = int(float(value))
+    return tuple(counters[f"fraud_projection_batcher_{name}_total"] for name in ("rows", "flushes", "dropped"))
 
 
 def summarize(row, elapsed):
@@ -60,12 +92,13 @@ async def disk_client(args):
     from concurrent.futures import ThreadPoolExecutor
     from http.client import HTTPConnection, HTTPException
 
-    import asyncpg
+    import asyncpg  # type: ignore[import-untyped]
 
     db = await asyncpg.connect(os.environ["FRAUD_DATABASE_URL"].replace("postgresql+asyncpg:", "postgresql:"))
     maximum = int(await db.fetchval("SHOW max_connections"))
     loop = asyncio.get_running_loop()
     failed = False
+    shed = 0
 
     def worker(conn, level, phase, ids):
         results = []
@@ -87,6 +120,7 @@ async def disk_client(args):
             }
             start = perf_counter_ns()
             ok = degraded = False
+            status = 0
             phases = {}
             try:
                 conn.request(
@@ -97,6 +131,7 @@ async def disk_client(args):
                 )
                 response = conn.getresponse()
                 result = json.loads(response.read())
+                status = response.status if response.status != 503 or response.getheader("Retry-After") == "1" else 0
                 ok = response.status == 200 and bool(result.get("transaction_id"))
                 header = response.getheader("X-Fraud-Degraded-Mode")
                 ok = ok and header in ("true", "false")
@@ -105,7 +140,7 @@ async def disk_client(args):
                     phases = json.loads(response.getheader("x-benchmark"))
             except (HTTPException, OSError, ValueError):
                 conn.close()
-            results.append(((perf_counter_ns() - start) / 1e6, not ok, degraded, phases))
+            results.append(((perf_counter_ns() - start) / 1e6, not ok, degraded, phases, status))
         return results
 
     try:
@@ -121,6 +156,7 @@ async def disk_client(args):
                 print("CLOSED", level, "max_connections", maximum, flush=True)
                 with ThreadPoolExecutor(max_workers=level) as pool:
                     for phase, n in (("warm", args.warmup), ("load", args.requests_per_level)):
+                        before = batch_counts(probe)
                         peak = waiting = 0
                         start = perf_counter_ns()
                         tasks = asyncio.gather(
@@ -140,15 +176,40 @@ async def disk_client(args):
                             await asyncio.wait([tasks], timeout=0.005)
                         elapsed = (perf_counter_ns() - start) / 1e9
                         records = [item for batch in await tasks for item in batch]
-                        times, errors, degraded, profiles = zip(*records, strict=True)
+                        times, errors, degraded, profiles, statuses = zip(*records, strict=True)
                         if len(records) != n:
                             raise ValueError("Incomplete disk workload")
                         failed |= not disk_ok(errors, degraded, peak, args.pool_cap)
+                        counts = admission_stats([not error for error in errors], statuses, elapsed)
+                        shed += counts["admission_503"]
+                        good = [ms for ms, error in zip(times, errors, strict=True) if not error]
+                        success_p95 = f"{np.percentile(good, 95):.3f}" if good else "none"
+                        print(
+                            f"admission level={level} phase={phase} accepted={len(good)} "
+                            f"503={counts['admission_503']} other_errors={counts['other_errors']} "
+                            f"success_rps={counts['success_rps']:.3f} success_p95_ms={success_p95}",
+                            flush=True,
+                        )
+                        # Scrape outside both timed regions. Do not count the warm-up tail in load.
+                        for _ in range(50):
+                            after = batch_counts(probe)
+                            if after[0] - before[0] >= len(good) or counts["other_errors"] or any(degraded):
+                                break
+                            await asyncio.sleep(0.02)
                         if phase == "load":
+                            if not any(errors) and not any(degraded):
+                                ratio = batch_ratio(before, after, n)
+                                print("UNNEST", level, n, after[1] - before[1], round(ratio, 4), flush=True)
                             if args.profile:
                                 for row, elapsed_ms in zip(profiles, times, strict=True):
                                     if row:
                                         summarize(row, elapsed_ms)
+                                        if row["write_scopes"] != 1 or row["tx2_ms"] != 0:
+                                            raise RuntimeError("Unexpected scoring write transaction")
+                                # Admission rejections have no scoring phases. Exclude them from timings.
+                                profiles = tuple(row for row in profiles if row)
+                                if len(profiles) != len(good):
+                                    raise RuntimeError("Missing successful scoring profile")
                                 keys = sorted(set().union(*profiles))
                                 stats = {
                                     k: np.percentile([r.get(k, 0) for r in profiles], [50, 95]).round(4).tolist()
@@ -177,6 +238,7 @@ async def disk_client(args):
                     c.close()
     finally:
         await db.close()
+    print("admission_rejections", shed, flush=True)
     return int(failed)
 
 
@@ -292,13 +354,24 @@ async def workload(args, request, *, admin_token: str | None = None):
 
 
 async def measure(settings, args):
+    import secrets
+
     import httpx
+    from pydantic import SecretStr
 
     from backend.app.core.config import Settings
     from backend.app.main import create_app
     from scripts.latency_probe import profiled
 
-    app = create_app(settings.model_copy(update={"model_artifacts_dir": Settings().model_artifacts_dir}))
+    app = create_app(
+        settings.model_copy(
+            update={
+                "model_artifacts_dir": Settings().model_artifacts_dir,
+                "exploration_rate": 0.03,
+                "exploration_salt": SecretStr(secrets.token_hex(32)),
+            }
+        )
+    )
     transport = httpx.ASGITransport(app=profiled(app) if args.profile else app)
     async with (
         app.router.lifespan_context(app),
@@ -345,7 +418,7 @@ def network_client(args):
         conn.close()
 
 
-def scrape(compose, expected):
+def scrape(compose, expected, rejected=0):
     probe = """
 import pathlib,os,urllib.request
 from prometheus_client.parser import text_string_to_metric_families
@@ -361,8 +434,12 @@ print('metrics HTTP 200, workers',len(pids),'scores',total('fraud_scoring_reques
 assert total('fraud_scoring_requests_total')==total('fraud_scoring_duration_seconds_count')==expected
 assert total('fraud_venn_abers_interval_width_count')==expected and total('fraud_scoring_duration_seconds_sum')>0
 assert len(pids)==int(os.environ['FRAUD_UVICORN_WORKERS'])
+assert total('fraud_admission_rejected_total')==rejected
 """
-    print(compose("exec", "-T", "backend", "python", "-c", f"expected={expected}\n" + probe), flush=True)
+    print(
+        compose("exec", "-T", "backend", "python", "-c", f"expected={expected}\nrejected={rejected}\n" + probe),
+        flush=True,
+    )
 
 
 def outage(compose, up):
@@ -417,6 +494,7 @@ def container(args):
         "FRAUD_BACKEND_IMAGE": tag,
         "FRAUD_DATABASE_URL": f"postgresql+asyncpg://fraud:{password}@postgres:5432/fraud",
         "FRAUD_ADMIN_TOKEN": secrets.token_hex(24),
+        "FRAUD_EXPLORATION_SALT": secrets.token_hex(32),
     }
 
     def docker(*cmd, document=None, allowed=(0,)):
@@ -424,7 +502,12 @@ def container(args):
             ["docker", *cmd], env=env, encoding="utf-8", input=document, capture_output=True, timeout=180, check=False
         )
         if p.returncode not in allowed:
-            error = p.stderr[-800:].replace(password, "***").replace(env["FRAUD_ADMIN_TOKEN"], "***")
+            error = (
+                p.stderr[-800:]
+                .replace(password, "***")
+                .replace(env["FRAUD_ADMIN_TOKEN"], "***")
+                .replace(env["FRAUD_EXPLORATION_SALT"], "***")
+            )
             raise RuntimeError(f"Docker {cmd[0]} exit={p.returncode} {error}")
         return p
 
@@ -446,6 +529,7 @@ def container(args):
             "'--host','0.0.0.0','--port','8000','--no-access-log','--workers',os.environ['FRAUD_UVICORN_WORKERS'])"
         )
         backend = json.dumps({"command": ["python", "-c", loader]})
+        assert config is not None
         config = config.replace("services:\n", "services:\n  backend: " + backend + "\n", 1)
 
     def compose(*cmd):
@@ -526,12 +610,21 @@ def container(args):
             totals = query("""SELECT count(*),count(*)-count(DISTINCT external_tx_id),
                 count(*)-count(DISTINCT idempotency_key) FROM transactions""")
             print("transactions/duplicate_ids/duplicate_keys", totals, flush=True)
+            # Continue diagnostics on a rejected run. The release gate still fails for any 503.
+            rejected = int(
+                next(line.split()[1] for line in result.stdout.splitlines() if line.startswith("admission_rejections "))
+            )
+            if rejected:
+                if result.returncode != 1 or not 0 < rejected < n:
+                    raise RuntimeError("Invalid admission accounting")
+                print("FAIL Disk-WAL admission", rejected, "of", n, flush=True)
+            n -= rejected
             if totals != f"{n}|0|0":
                 raise RuntimeError("Disk load identity mismatch")
             for _ in range(20):
                 counts = query("""SELECT count(*),count(*) FILTER (WHERE projected),
                     (SELECT count(*) FROM shadow_predictions) FROM scoring_outbox""")
-                if counts.endswith("|" + str(n)):
+                if full_projection(counts, n):
                     break
                 time.sleep(0.25)
             print("outbox/projected/shadow", counts, flush=True)
@@ -547,7 +640,7 @@ def container(args):
                 != "0"
             ):
                 raise RuntimeError("Persisted degraded or missing velocity audit")
-            scrape(compose, n)
+            scrape(compose, n, rejected)
             return result.returncode
         n = (args.samples + args.warmup) * 3 * args.runs
         for _ in range(20):
@@ -586,8 +679,8 @@ def main():
         return container(args)
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(root), str(root / "tests")]
-    from conftest import _compose_stack
-    from test_scoring_acid_and_locks import scoring_stack
+    from conftest import _compose_stack  # type: ignore[import-not-found]  # tests added above
+    from test_scoring_acid_and_locks import scoring_stack  # type: ignore[import-not-found]
 
     with scoring_stack(_compose_stack) as settings:
         return asyncio.run(measure(settings, args))

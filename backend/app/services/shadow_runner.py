@@ -12,7 +12,8 @@ logger = logging.getLogger("fraud.shadow")
 
 
 class ShadowRunner:
-    def __init__(self, async_session_factory, registry, counter):
+    def __init__(self, async_session_factory, registry, counter, metrics=None):
+        self.metrics = metrics
         self.sessions = async_session_factory
         self.registry = registry
         self.counter = counter
@@ -25,15 +26,15 @@ class ShadowRunner:
         self.counter.inc()
         logger.warning("shadow_score_failed")
 
-    def submit(self, tx_id, version, role, row, amount, rule, queue_lambda=0.0, guard=None):
+    def submit(self, tx_id, version, role, row, amount, rule, queue_lambda=0.0, guard=None, active=None):
         try:
-            self.queue.put_nowait((tx_id, version, role, row, amount, rule, queue_lambda, guard))
+            self.queue.put_nowait((tx_id, version, role, row, amount, rule, queue_lambda, guard, active))
         except asyncio.QueueFull:
             self.failed()
 
     async def run(self):
         while True:
-            tx_id, version, role, row, amount, rule, queue_lambda, guard = await self.queue.get()
+            tx_id, version, role, row, amount, rule, queue_lambda, guard, active = await self.queue.get()
             try:
                 async with asyncio.timeout(1):
                     score = await asyncio.get_running_loop().run_in_executor(
@@ -52,6 +53,8 @@ class ShadowRunner:
                             .values(payload=ScoringOutbox.payload.concat({"_shadow": audit}))
                             .add_cte(prediction)
                         )
+                    if active is not None and self.metrics is not None:
+                        self.metrics.compare_shadow(active, audit["action"], score)
             except Exception:  # noqa: BLE001 - isolate inference and database failures from the queue
                 self.failed()
             finally:

@@ -1,12 +1,35 @@
 # Changelog
 
+## [3.0.0] - 2026-12-17
+> **Release Waiver:** `11/11` WAVE_16 audit findings closed (`0 P0/P1/P2`), `207/207` tests passing (`0` warnings), Champion `v1.2.0` unchanged (`HOLD_MODEL_PROMOTION` for `v2.2.0`). Performance note: at `c=50`, `G-01` caps 3 workers at `48` floor slots (`56/450` `HTTP 503`, `291.022` `200`-goodput RPS, `+3.28%` vs `PR-16`, `p95 -15.18 ms`); `c=25` median `259.550` RPS (`-8.87%` vs `PR-16`, `0` errors).
+Addressed all 11 findings from WAVE_16 Fresh-Session Read-Only Cold Audit (Codex) + Cross-Family Code Review (Gemini).
+
+- **F01–F03.** Apply migration 0009 before updating writers and relays. Keep trace and Chronon metadata in dedicated outbox columns for v2.2.1 replay and publish compatibility. Use pre-exploration decisions for mSPRT. Verify the worker distribution allowlist and forbidden module imports.
+- **F04–F06.** Retry projection updates separately, count only failed IDs, preserve degraded state on recovery and sweep rows pending for over five seconds. Cap inline repairs at five per request.
+- **F07–F08.** Reject unsupported target actions in OPE and require exact slice loss and calibration residual assertions in the [ML Test Score](docs/04-ml-reports/ml-test-score-v3.md).
+- **F09–F10.** Check PostgreSQL durability at startup. Set `FRAUD_EXPLORATION_RATE=0.0` and recreate the backend to disable exploration.
+- **G-01.** Keep the admission limit low under sustained load. The [three-run benchmark](docs/03-performance/latency-benchmark-report.md) still fails the zero-error gate at c=50 with 56 admission rejections in 450 timed requests. Median successful throughput at c=25 fell 8.87% against PR-16.
+
+## [Unreleased] · PR-17 · WAVE_15 · Bounded exploration and monitoring
+
+- Migrate to 0008 and provision a separate `FRAUD_EXPLORATION_SALT` before release. Route 3% of eligible model blocks up to USD 150 to review. Keep hard rules binding and record propensities in TX1.
+- Keep 16-feature snapshots private, strip internal Kafka fields and measure pre-exploration disagreement asynchronously. Check online/offline skew on a disposable release stack.
+- Add offline DR, CUPED, group sequential boundaries and [seven drift diagnostics](docs/04-ml-reports/drift-report.md). The [28-check inventory](docs/04-ml-reports/ml-test-score-v3.md) separates local evidence from production gaps. The 6.5 target and throughput non-regression remain unverified.
+
+## [Unreleased] · PR-16 · WAVE_14 · Systems v3.0 Core
+
+- Commit scoring in TX1 and acknowledge projections in bounded, ordered UNNEST batches. Keep PostgreSQL durability and the card lock. Apply migration 0007 before rolling out epoch-aware writers.
+- Check configuration epochs in the existing PostgreSQL and Redis reads. Limit scoring concurrency per worker, return 503 with Retry-After under pressure and pace relay publication.
+- Propagate W3C trace context through the outbox, Kafka headers and consumer log. Build a dedicated 119,535,279-byte worker. Require admin credentials by default and publish [OpenAPI 1.1.0](contracts/openapi.yaml).
+- Keep the v1.2.0 Champion and v2.2.0 shadow. [Release measurements](docs/03-performance/latency-benchmark-report.md) show 26.511 ms worst host REVIEW p95 and 281.782 median RPS at c=50. The 313 RPS target remains open.
+
 ## v2.2.1 · PR-15 · Rules authorization
 
 **GO_FINAL_LOCK · 0 P0** after the Cross-Family Cold Audit fix. The [model decision](backend/app/ml/release.json) remains `HOLD_MODEL_PROMOTION`. DualONNX v1.2.0 is active and TriONNX v2.2.0 runs in shadow.
 
 - Require the same configured `X-Admin-Token` for listing and updating rules as for model promotion and rollback. Send it only during rule setup in the sequential benchmark.
 - Verify 172/172 tests with zero warnings and a 382,362,299-byte backend. The [release smoke test results](docs/03-performance/latency-benchmark-report.md) cover Rules authorization. Throughput and latency measurements remain those of v2.2.0.
-- Document the overlap requirement for selective IPS and remove the obsolete Evidently warning filter.
+- Document the overlap requirement for selective IPS and remove the obsolete drift library warning filter.
 
 ## v2.2.0 · PR-14 · WAVE_12 · Projected Champion and rolling ensemble
 
@@ -40,7 +63,7 @@
 
 - Reorganize the [README](README.md) around financial outcomes, the seven ML stages, validation-locked model selection, deployment and known limits. The metrics refer to v1.2.0.
 - Set `alpha=1e-6` in the three sigmoid calibrators to preserve the previous regularization under scikit-learn 1.10. Load ONNX converters only during export so metadata checks avoid the legacy experimental imputer import in skl2onnx.
-- Restrict pytest filters to the NumPy deprecation in Evidently and the HTTPX warning in Starlette TestClient. All 129 tests passed with zero warnings. Contracts, serving code, artifacts and dependency lock remain unchanged.
+- Restrict pytest filters to the NumPy deprecation in the former drift library and the HTTPX warning in Starlette TestClient. All 129 tests passed with zero warnings. Contracts, serving code, artifacts and dependency lock remain unchanged.
 
 ## v1.2.0 · PR-09.1 · WAVE_07.5
 
@@ -66,7 +89,7 @@
 - Drift uses a checksummed float64 USD reference under `ml/artifacts/`. The ONNX sample file under `ml/data/processed/` stays float32. Use the standalone ASGI latency gate separately from the functional pytest suite.
 
 - PR-07 adds an at-least-once Redpanda relay, an independent duplicate-safe sink and timestamped delayed labels. Run Alembic through `0004_stream_sink_and_drift` before scoring. Existing predictions have no scoring-time vector.
-- Stream and drift workers use separate dependency groups. Evidently 0.7.23 requires pandas 2.x here. Score drift stays informational under HOLD.
+- Stream and drift workers use separate dependency groups. The former drift library at 0.7.23 requires pandas 2.x here. Score drift stays informational under HOLD.
 - PostgreSQL and Redis now use internal service names only. Compose checks health for the database, cache, broker and backend. See the README for updated migration and startup commands.
 
 - Apply migration `0003_outbox_publish` before starting PR-06.1. Existing outbox rows start unpublished, including rows already projected to Redis. Projection now uses a separate transaction without changing pooled connection isolation.

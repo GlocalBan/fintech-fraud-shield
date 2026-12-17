@@ -167,6 +167,7 @@ async def test_governance(live, monkeypatch):
     for i in range(64):
         assert (await scoring.post(client, f"gov-{i}", 100)).status_code == 200
     await state.shadow.queue.join()
+    await state.projection_batcher.flush()
     producer = AsyncMock()
     assert await relay_batch(state.db, producer, 100) == 64
     for call in producer.send_and_wait.call_args_list:
@@ -188,6 +189,7 @@ async def test_governance(live, monkeypatch):
     assert (await evaluate_shadow(state.db, champion, challenger, ref, psmt_days=50000)).n == 0
     assert (await client.get("/v1/models")).json() == versions
     url = f"/v1/models/{challenger}/promote"
+    del client.headers["X-Admin-Token"]
     assert (await client.post(url)).status_code == 401
     assert (await client.get("/v1/models")).json() == versions
     response = await client.post(url, headers={"X-Admin-Token": token})

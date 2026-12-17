@@ -73,7 +73,8 @@ async def test_configuration_and_flush(live, stack, monkeypatch):
         monkeypatch.setattr(state.redis, "execute_command", track)
         replies = await asyncio.gather(*(scoring.post(client, f"reset-{i}") for i in range(6)))
         assert all(r.status_code == 200 and r.json()["model_version"] == version for r in replies)
-        assert "SETNX" in commands and await state.store.io.run(state.redis.get(CONFIG_KEY)) == c.encode()
+        assert "SETNX" not in commands and "EVALSHA" in commands
+        assert await state.store.io.run(state.redis.get(CONFIG_KEY)) == f"{state.config.current.epoch}:{c}".encode()
         assert 0 < state.config.current.expires - asyncio.get_running_loop().time() <= 5
         await state.shadow.queue.join()
         state.store.breaker._open()

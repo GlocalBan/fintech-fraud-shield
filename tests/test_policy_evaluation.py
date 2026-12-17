@@ -27,6 +27,7 @@ def test_slice_boundaries_and_realized_loss():
     report = assess(y, np.array([0.01, 0.3, 0.1, 0.99]), np.array([2.0, 25.0, 100.0, 500.0]))
     assert report["loss"] == pytest.approx(2 + 5 + 24 + 25)
     assert [s["n"] for s in report["slices"]] == [1] * 4
+    assert [s["loss"] for s in report["slices"]] == pytest.approx([2, 5, 24, 25])
     assert report["slices"][1]["bias"] is None
     assert report["slices"][2]["bias"] == pytest.approx(0.1)
     assert report["rates"] == [0.25, 0.5, 0.25]

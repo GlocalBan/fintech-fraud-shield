@@ -94,6 +94,7 @@ def scoring_stack(compose_stack):
         config.attributes["database_url"] = url
         command.upgrade(config, "head")
         yield Settings(
+            admin_token=secrets.token_hex(24),
             database_url=url.render_as_string(hide_password=False),
             redis_url=f"redis://127.0.0.1:{ports['redis']}/0",
             model_artifacts_dir=ROOT / "ml/artifacts/v20/runtime",
@@ -112,7 +113,11 @@ async def live(stack):
     async with (
         asyncio.timeout(180),
         app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"X-Admin-Token": stack.admin_token.get_secret_value()},
+        ) as client,
     ):
         assert (await client.get("/readyz")).status_code == 200
         state = app.state
@@ -197,6 +202,7 @@ async def test_idempotency(live):
         event.remove(state.db.engine.sync_engine, "before_cursor_execute", observe_retry)
     assert isolation_changes == []
     assert len(savepoints) == 19
+    await state.projection_batcher.flush()
     async with state.db.session() as session:
         assert (
             await session.scalar(text("SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()")) == 0
@@ -277,6 +283,7 @@ async def test_projection_repair(live, monkeypatch):
         response = await post(client, "pending")
         check(response, "post", "/v1/scoring", 200)
         assert response.headers["X-Fraud-Degraded-Mode"] == "true"
+        await state.projection_batcher.flush()
         async with state.db.session() as session:
             assert (
                 await session.execute(text("SELECT projected,payload->'_policy'->'degraded_mode' FROM scoring_outbox"))
@@ -406,7 +413,7 @@ async def test_scoring_round_trips_and_wal(live, monkeypatch):
 
         @event.listens_for(engine, "before_cursor_execute")
         def record(conn, cursor, sql, *args):
-            if asyncio.current_task() is not state.shadow.worker:
+            if asyncio.current_task() not in (state.shadow.worker, state.projection_batcher.worker):
                 statements.append(sql)
 
         try:
@@ -415,18 +422,19 @@ async def test_scoring_round_trips_and_wal(live, monkeypatch):
         finally:
             event.remove(engine, "before_cursor_execute", record)
         assert not pings
-        assert len(statements) == 3
-        assert [s.split()[0] for s in statements] == ["SELECT", "WITH", "UPDATE"]
+        assert len(statements) == 2
+        assert [s.split()[0] for s in statements] == ["SELECT", "WITH"]
         assert "SELECT 1" not in " ".join(statements)
         assert "risk_rules" not in " ".join(statements) and "xmin" not in " ".join(statements)
         assert "model_versions.artifact_uri" not in " ".join(statements)
-        assert "projected" in statements[-1] and "published" not in statements[-1]
+        assert "pg_advisory_xact_lock" in statements[-1]
+        await state.projection_batcher.flush()
         async with state.db.session() as session:
             assert (await session.execute(text("SHOW synchronous_commit"))).scalar_one() == "on"
             assert (
                 await session.execute(text("SELECT count(*) FROM scoring_outbox WHERE projected"))
             ).scalar_one() == 2
-        print("TX1 synchronous_commit=on, hot SQL=3, pings=0, projected=2")
+        print("TX1 synchronous_commit=on, hot SQL=2, pings=0, projected=2")
     finally:
         async with state.db.transaction() as session:
             await session.execute(text("DROP TRIGGER require_durability ON scoring_outbox"))

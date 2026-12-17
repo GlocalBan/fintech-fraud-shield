@@ -57,7 +57,7 @@ def test_queue_roundtrip(stack):
         try:
             async with db.session() as session:
                 revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
-                assert revision.startswith("0006" if present else "0005")
+                assert revision.startswith("0009" if present else "0005")
                 rows = (
                     await session.execute(
                         text("""SELECT column_name, is_nullable,column_default::float
@@ -79,7 +79,7 @@ def test_queue_roundtrip(stack):
         command.upgrade(cfg, "head")
     asyncio.run(check(True))
     command.check(cfg)
-    print("0006 -> 0005 -> head defaults 0/4, Alembic check passed")
+    print("0009 -> 0005 -> head defaults 0/4, Alembic check passed")
 
 
 @pytest.mark.asyncio
@@ -97,7 +97,7 @@ async def test_throttle_and_replay(live, monkeypatch):
     sql = []
 
     def count(conn, cursor, statement, *args):
-        if asyncio.current_task() is not state.shadow.worker:
+        if asyncio.current_task() not in (state.shadow.worker, state.projection_batcher.worker):
             sql.append(statement)
 
     engine = state.db.engine.sync_engine
@@ -110,9 +110,9 @@ async def test_throttle_and_replay(live, monkeypatch):
             response = await scoring.post(client, f"pressure-{i}", 100)
             assert response.status_code == 200 and response.headers["X-Fraud-Degraded-Mode"] == "false"
             decisions.append(response.json()["decision"])
-            assert calls == (["EVALSHA", "EVALSHA"] if i else ["EVALSHA", "SETNX", "EVALSHA"])
+            assert calls == (["EVALSHA", "EVALSHA"] if i else ["EVALSHA", "EVALSHA", "EVALSHA"])
             if i:
-                assert len(sql) == 3
+                assert len(sql) == 2
     finally:
         event.remove(engine, "before_cursor_execute", count)
     await state.shadow.queue.join()
@@ -133,6 +133,7 @@ async def test_throttle_and_replay(live, monkeypatch):
         assert penalty == out_penalty == payload["_policy"]["queue_lambda"] == payload["_shadow"]["queue_lambda"]
         assert cost == out_cost == 4 + penalty == payload["_policy"]["effective_review_ops_cost"]
         assert action == evaluate_decision(prob, float(amount), lambda_queue_penalty=penalty).action
+    await state.projection_batcher.flush()
     producer = AsyncMock()
     assert await relay_batch(state.db, producer, 200) == 160
     messages = [json.loads(c.kwargs["value"]) for c in producer.send_and_wait.call_args_list]
@@ -140,7 +141,7 @@ async def test_throttle_and_replay(live, monkeypatch):
     assert msg["metadata"]["effective_review_ops_cost"] == 4 + msg["metadata"]["queue_lambda"]
     assert "_policy" not in msg
     await persist(state.db, msg)
-    print(f"review 100% -> {rate:.0%}, SQL=3 EVALSHA=2, replay={len(rows)}/{len(rows)}")
+    print(f"review 100% -> {rate:.0%}, SQL=2 EVALSHA=2, replay={len(rows)}/{len(rows)}")
 
 
 @pytest.mark.asyncio
@@ -154,6 +155,7 @@ async def test_queue_dedup_and_open(live, monkeypatch):
     async def snapshot():
         return await state.store.io.run(state.redis.hgetall("{fraud:config:token}:review_queue"))
 
+    await state.projection_batcher.flush()
     before = await snapshot()
     assert float(before[b"lambda"]) > 0
     # Simulate SQL marker loss after EVALSHA committed. The receipt fences dual updates too.
