@@ -13,7 +13,7 @@ Bản phát hành được chấp thuận với [ngoại lệ về hiệu năng]
 | Hạng mục | Kết quả đã ghi nhận | Tầng bằng chứng |
 | --- | --- | --- |
 | [Mô hình phục vụ](backend/app/ml/release.json) | Champion `v1.2.0`, Shadow `v2.2.0`, `HOLD_MODEL_PROMOTION` | `L2_TEST_PROOF` |
-| Độ trễ `REVIEW` trên máy chạy ASGI | p95 cao nhất 27,284 ms, mục tiêu dưới 32 ms | `L1_RUNTIME` |
+| Độ trễ `REVIEW` trên ASGI host | p95 cao nhất 27,284 ms, mục tiêu dưới 32 ms | `L1_RUNTIME` |
 | Image của worker xử lý sự kiện | 119.535.588 byte, xấp xỉ 119,5 MB | `L1_RUNTIME` |
 | Disk-WAL tại `c=50` | Trung vị 291,022 yêu cầu HTTP 200 mỗi giây, 56/450 yêu cầu nhận HTTP 503 | `L1_RUNTIME` |
 | [Kiểm thử hồi quy](CHANGELOG.md) | 207/207 đạt, 0 cảnh báo | `L2_TEST_PROOF` |
@@ -24,6 +24,18 @@ Bản phát hành được chấp thuận với [ngoại lệ về hiệu năng]
 `L2_TEST_PROOF` là bằng chứng từ kiểm thử, đối chiếu mã và hồ sơ đánh giá đã lưu.
 `NOT_VERIFIED` đánh dấu những kết luận còn thiếu quan sát thực tế, đặc biệt là hiệu quả tài chính sau khi có nhãn chargeback.
 
+### Các mốc phát hành và phiên bản mô hình
+
+[Phiên bản nền tảng](CHANGELOG.md) và phiên bản Champion thay đổi độc lập.
+Một bản phát hành có thể cải thiện năng lực phục vụ trong khi mô hình ra quyết định vẫn giữ nguyên.
+
+| Tag nền tảng | Champion | Quyết định với ứng viên | Thay đổi chính |
+| --- | --- | --- | --- |
+| `v1.2.0` | v1.2.0 | Đưa DualONNX vào phục vụ | Kết hợp hai mô hình cây và giải thích bằng TreeSHAP |
+| `v2.0.0` | v1.2.0 | v2.0.0 · `HOLD_MODEL_PROMOTION` | Mở rộng lịch sử thực thể, chạy nhiều worker |
+| `v2.1.0` | v1.2.0 | v2.1.0 · `HOLD_MODEL_PROMOTION` | Giữ khóa theo thẻ, bỏ khóa chung theo thiết bị và email |
+| `v2.2.0` / `v2.2.1` | v1.2.0 | v2.2.0 · `HOLD_MODEL_PROMOTION` | Chiếu 16 cột về 12 cho Champion, bổ sung xác thực API quy tắc |
+| `v3.0.0` | v1.2.0 | Giữ v2.2.0 ở shadow mode | Ghi single-TX, bổ sung bounded exploration và đối soát Chronon |
 ## 2. Bài toán ra quyết định theo chi phí
 
 ROC-AUC đo khả năng xếp hạng rủi ro trên nhiều ngưỡng.
@@ -67,8 +79,9 @@ IEEE-CIS là tập đánh giá chính. ULB được dùng riêng để kiểm tr
 | Validation | 80.760 | Lựa chọn cấu hình và hiệu chỉnh xác suất |
 | Holdout | 88.581 | Đánh giá lựa chọn đã khóa theo thứ tự thời gian |
 
-[Quy trình phân chia](docs/04-ml-reports/imbalance-ablation-study.md) giữ các giao dịch cùng thời điểm trong cùng tập.
-Trước mỗi ranh giới, quy trình loại phần cuối của tập trước để tạo khoảng cách 72 giờ trên IEEE-CIS.
+Ba tập giữ lại **403.214 + 80.760 + 88.581 = 572.555** giao dịch.
+Chênh lệch **590.540 − 572.555 = 17.985** dòng là số giao dịch bị loại ở hai ranh giới thời gian.
+[Quy trình phân chia](docs/04-ml-reports/imbalance-ablation-study.md) giữ các giao dịch cùng thời điểm trong cùng tập và loại phần cuối của tập huấn luyện và Validation để tạo khoảng cách 72 giờ trước mỗi tập kế tiếp.
 Khi lựa chọn ứng viên `v2.2.0`, mỗi fold mở rộng chỉ dùng dữ liệu quá khứ để huấn luyện và calibration trước khi đánh giá ở giai đoạn kế tiếp.
 
 Quy trình khóa lựa chọn trên Validation bằng SHA-256 trước lượt chấm holdout của phiên bản.
@@ -109,17 +122,21 @@ Sai số bằng 0 ở mẫu nhỏ chưa xác nhận tính nhất quán liên t�
 [Hồ sơ mô hình](docs/04-ml-reports/model-card.md) so sánh 88.581 cặp dự đoán trên IEEE-CIS theo chính sách v1.1 với `λ = 0`.
 Tổn thất dưới đây là kết quả mô phỏng trên nhãn quan sát được.
 
-| Chỉ số | Champion v1.2.0 | Shadow v2.2.0 |
-| --- | ---: | ---: |
-| Mô hình | DualONNX-1D | TriONNX Smooth |
-| PR-AUC | 0,201642 | 0,196999 |
-| ECE | 0,004580 | 0,004948 |
-| Brier Score | 0,030527 | 0,031032 |
-| Tỷ số giữa tổng xác suất dự báo và số ca gian lận (nhóm từ 500 USD) | 0,795506 | 0,970533 |
-| Tổn thất mô phỏng (USD) | 242.039,768 | 249.987,964 |
+| Chỉ số | v1.2.0 | v2.0.0 | v2.1.0 | v2.2.0 |
+| --- | ---: | ---: | ---: | ---: |
+| PR-AUC | 0,201642 | 0,207288 | 0,195022 | 0,196999 |
+| CP@100 | 76% | 79% | 74% | 77% |
+| ECE | 0,004580 | 0,005095 | 0,003522 | 0,004948 |
+| Brier Score | 0,030527 | 0,030647 | 0,030667 | 0,031032 |
+| Calibration ratio E/O (nhóm từ 500 USD) | 0,795506 | 0,805398 | 1,119126 | 0,970533 |
+| Tổn thất mô phỏng (USD) | 242.039,768 | 243.470,814 | 245.574,894 | 249.987,964 |
+| Chênh lệch so với v1.2.0 (USD) | 0,000 | +1.431,046 | +3.535,126 | +7.948,196 |
+| Trạng thái | Champion | `HOLD_MODEL_PROMOTION` | `HOLD_MODEL_PROMOTION` | `HOLD_MODEL_PROMOTION` |
 
-Champion kết hợp 60% LightGBM hiệu chỉnh bằng isotonic regression và 40% XGBoost hiệu chỉnh bằng sigmoid.
-Shadow kết hợp LightGBM, XGBoost và TabResNet theo tỷ trọng 40/40/20.
+CP@100 đo độ chính xác trong 100 thẻ có điểm rủi ro cao nhất. E/O là tỷ số giữa tổng xác suất gian lận dự báo và số ca gian lận quan sát được trong nhóm.
+
+Champion v1.2.0 (DualONNX-1D) kết hợp 60% LightGBM hiệu chỉnh bằng isotonic regression và 40% XGBoost hiệu chỉnh bằng sigmoid.
+Shadow v2.2.0 (TriONNX Smooth) kết hợp LightGBM, XGBoost và TabResNet theo tỷ trọng 40/40/20.
 Bước calibration của Shadow dùng hồi quy logistic với xác suất tổng hợp và số tiền giao dịch.
 
 ### Vì sao không thay mô hình đang phục vụ?
@@ -128,7 +145,7 @@ Bước calibration của Shadow dùng hồi quy logistic với xác suất tổ
 Tuy nhiên, dự báo đúng tổng số ca vẫn có thể phân bổ sai rủi ro giữa các giao dịch.
 Chi phí duyệt nhầm và chặn nhầm tăng nhiều hơn phần tiết kiệm từ kiểm tra thủ công.
 
-Shadow đạt 7/7 kiểm tra thành phần nhưng làm tăng tổn thất **7.948,196 USD**.
+Cả ba ứng viên liên tiếp đều đạt 7/7 kiểm tra thành phần. So với Champion, tổn thất mô phỏng vẫn tăng lần lượt **1.431,046 USD**, **3.535,126 USD** và **7.948,196 USD**.
 [Quy tắc thay Champion](backend/app/ml/serving.py) còn yêu cầu tổn thất thấp hơn mô hình đang phục vụ.
 Quyết định `HOLD_MODEL_PROMOTION` cho thấy điều kiện kinh tế đã ngăn việc thay mô hình chỉ vì một chỉ số theo nhóm cải thiện.
 
@@ -152,8 +169,8 @@ POST /v1/scoring + Idempotency-Key
   -> PostgreSQL TX1: CTE + pg_advisory_xact_lock
        |  transactions + fraud_predictions + review_cases? + scoring_outbox
        |
-       +-> Redis projection -> AsyncProjectionBatcher -> projected
-       |                   +-> HTTP 200
+       +-> Redis projection -+-> AsyncProjectionBatcher -> projected
+       |                     +-> HTTP 200
        +-> Shadow runner -> shadow_predictions
        +-> Outbox relay -> Redpanda / Kafka -> slim worker -> event sink
        +-> Chronon snapshot -> DuckDB replay
@@ -163,7 +180,7 @@ POST /v1/scoring + Idempotency-Key
 
 [FastAPI](backend/app/api/routes.py) nhận giao dịch theo [OpenAPI v1.1.0](contracts/openapi.yaml).
 [Gradient2](backend/app/core/admission_control.py) điều chỉnh số yêu cầu đồng thời theo độ trễ từng worker.
-Khi hết khả năng tiếp nhận hoặc mức sử dụng nhóm kết nối cơ sở dữ liệu đạt 85%, dịch vụ trả `503` kèm `Retry-After: 1`.
+Khi hết khả năng tiếp nhận hoặc đã sử dụng ít nhất 85% dung lượng DB connection pool, dịch vụ trả `503` kèm `Retry-After: 1`.
 Ứng dụng gọi API cần chờ theo chỉ dẫn và dùng lại cùng `Idempotency-Key`.
 
 Redis Lua đọc lịch sử và phiên bản cấu hình trong cùng lượt truy cập.
@@ -192,7 +209,7 @@ Xem [hợp đồng sự kiện và khóa](contracts/events-and-locks.md) cùng [
 ### Cập nhật lịch sử và phát sự kiện
 
 - Sau commit, Redis cập nhật lịch sử theo mã giao dịch. [AsyncProjectionBatcher](backend/app/services/projection_batcher.py) ghi nhận `projected` theo lô, nên cờ này có thể trễ hơn lần ghi Redis.
-- Mỗi yêu cầu sửa tối đa 5 bản ghi tồn đọng trên hot path. Sweeper xử lý các hàng đã tồn tại hơn 5 giây mà vẫn có `projected=false`, kể cả khi thẻ không phát sinh giao dịch mới.
+- Mỗi yêu cầu xử lý tối đa 5 bản ghi pending outbox trên hot path. Sweeper xử lý các hàng đã tồn tại hơn 5 giây mà vẫn có `projected=false`, kể cả khi thẻ không phát sinh giao dịch mới.
 - [Outbox relay](backend/app/workers/outbox_relay.py) cập nhật `published` sau xác nhận của broker. Việc phát sự kiện và cập nhật lịch sử có hai trạng thái xác nhận độc lập.
 - Trên `transactions.scored`, khóa Kafka là `card_uid`. [Consumer](backend/app/workers/stream_consumer.py) loại sự kiện trùng bằng `event_id`, có giá trị bằng `transaction_id`.
 
@@ -202,7 +219,7 @@ Khi rollback ứng dụng về `v2.2.1`, bộ lọc cũ vẫn loại được ha
 
 Relay loại các khóa bắt đầu bằng `_` ở mọi cấp của JSON và truyền `traceparent` qua header Kafka.
 Phép đo `L1_RUNTIME` xác nhận cùng dấu vết W3C qua HTTP, TX1, Kafka và nhật ký consumer.
-[Image worker](infra/Dockerfile.worker) tách khỏi môi trường suy luận. Backend và worker chạy dưới tài khoản non-root có UID `10001`, dùng hệ thống tệp gốc chỉ đọc và không dùng bind-mount.
+[Image worker](infra/Dockerfile.worker) tách khỏi môi trường suy luận. Backend và worker chạy dưới tài khoản non-root có UID `10001`, dùng read-only root filesystem và không dùng bind-mount.
 
 ## 6. Giám sát vòng kín và đánh giá chính sách phản thực
 
@@ -218,7 +235,7 @@ Khi hệ thống luôn chặn một loại giao dịch, kết quả nếu cho ph
 
 ### Phạm vi suy luận từ nhãn quan sát được
 
-[Đánh giá chính sách phản thực](ml/src/counterfactual_ope.py) dùng Doubly Robust để kết hợp dự báo tổn thất ngoài fold với phần sai số đã hiệu chỉnh theo propensity.
+[Đánh giá chính sách phản thực](ml/src/counterfactual_ope.py) dùng Doubly Robust để kết hợp dự báo tổn thất out-of-fold với phần sai số đã hiệu chỉnh theo propensity.
 Nếu nhóm quan sát chỉ có `BLOCK` và `REVIEW`, hệ thống từ chối ước lượng chính sách đích chọn `APPROVE` vì thiếu overlap.
 Xác suất được đưa đi kiểm tra và xác suất đã nhận được nhãn trưởng thành là hai đại lượng khác nhau.
 
@@ -249,17 +266,35 @@ Kiểm định Fisher phát hiện thay đổi ở nhóm exploration trong khi k
 
 ### Hiệu năng và ngoại lệ khi phát hành
 
-[Báo cáo độ trễ](docs/03-performance/latency-benchmark-report.md) ghi nhận ba lượt Disk-WAL độc lập trên PostgreSQL với `fsync=on` và `synchronous_commit=on`.
-Mỗi mức đồng thời `c` có 20 yêu cầu làm nóng và 150 yêu cầu đo mỗi lượt.
-Throughput tính mọi phản hồi. Goodput chỉ tính HTTP 200 trên cùng khoảng thời gian.
-Các cột RPS và p95 dưới đây là trung vị của ba kết quả từng lượt.
+[Báo cáo độ trễ](docs/03-performance/latency-benchmark-report.md) ghi lại các phép đo Disk-WAL tại hai mức đồng thời `c=25` và `c=50`.
+Trong mỗi cặp số dưới đây, giá trị bên trái ứng với 25 client, bên phải ứng với 50 client.
 
-| c | Goodput PR-16 (RPS) | Tổng RPS v3.0.0 | Goodput v3.0.0 (RPS) | Thay đổi goodput | p95 HTTP 200 (ms) | HTTP 503 |
+| Phiên bản dịch vụ | Phép đo | Worker / giới hạn kết nối DB | RPS ở c=25 / c=50 | p95 ở c=25 / c=50 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| v1.2.0 | Một lượt | 1 / 40 | 93,985 / 84,377 | 332,255 / 850,783 |
+| v2.0.0 | Một lượt | 3 / 72 | 69,474 / 63,011 | 413,561 / 991,038 |
+| v2.1.0 | Một lượt | 3 / 72 | 264,136 / 226,466 | 129,184 / 298,785 |
+| v2.2.0 / v2.2.1 | Một lượt ở v2.2.0 | 3 / 72 | 267,336 / 257,496 | 116,582 / 260,751 |
+| v3.0.0 · PR-16 | Trung vị 3 lượt | 3 / 72 | 284,828 / 281,782 | 106,305 / 229,104 |
+| v3.0.0 · PR-18 | Trung vị 3 lượt, chỉ HTTP 200 | 3 / 72 | 259,550 / 291,022 | 112,438 / 213,925 |
+
+Ở `c=50`, v1.2.0 dùng hết 40/40 kết nối DB nên không đạt tiêu chí về dung lượng dù không có lỗi HTTP.
+Từ v2.0.0, cấu hình đo chuyển sang ba worker với tổng giới hạn 72 kết nối.
+Dịch vụ v2.1.0 vẫn dùng bộ mô hình đánh giá v2.0.0. Bản v2.2.1 kế thừa số đo v2.2.0.
+Khác biệt về cấu hình, mô hình thực thi và số lượt đo giới hạn khả năng quy mức tăng RPS cho một thay đổi riêng lẻ.
+
+### Đối chiếu hai mốc của v3.0.0
+
+PR-16 và PR-18 đều chạy với `fsync=on` và `synchronous_commit=on`. Mỗi lượt tại mỗi mức tải gồm 20 yêu cầu warmup và 150 yêu cầu đo.
+Throughput tính mọi phản hồi. Goodput chỉ tính HTTP 200 trên cùng khoảng thời gian.
+Bảng dưới đây dùng trung vị ba lượt cho RPS và p95. Cột HTTP 503 cộng số lần từ chối trong cả ba lượt PR-18.
+
+| c | Goodput PR-16 (RPS) | Tổng RPS PR-18 | Goodput PR-18 (RPS) | Thay đổi goodput | p95 HTTP 200 (ms) | HTTP 503 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 25 | 284,828 | 259,550 | 259,550 | −8,87% | 112,438 | 0/450 |
 | 50 | 281,782 | 329,847 | 291,022 | +3,28% | 213,925 | 56/450 |
 
-**Ở `c=50`**, khi cả ba worker giảm về mức sàn, tổng số vị trí xử lý đồng thời là `3 x 16 = 48`.
+**Ở `c=50`**, khi cả ba worker giảm về mức sàn, tổng số slot đồng thời là `3 x 16 = 48`.
 Mỗi worker áp dụng giới hạn riêng nên việc phân bố kết nối cũng ảnh hưởng đến load shedding.
 Cả ba lượt đều trả mã thoát 1 do có HTTP 503. Tổng RPS cao hơn 313 nhưng goodput trung vị vẫn dưới mục tiêu 313 RPS.
 
@@ -316,11 +351,11 @@ Nhóm mô hình giới hạn điểm chung ở 3,0 vì còn thiếu đối chi�
 ### Chuẩn bị môi trường
 
 Chạy PowerShell tại thư mục gốc. [Cấu hình dự án](pyproject.toml) yêu cầu Python từ 3.11 và tách các nhóm phụ thuộc theo nhiệm vụ.
-Các lệnh dưới đây dùng Python 3.14.3 và `uv`. Để so sánh điểm lịch sử, kho mã cục bộ cần có tag `v2.2.1`.
+Môi trường đã kiểm chứng dùng Python 3.14.3. Nếu đã có Python >= 3.11, có thể bỏ `--python 3.14.3` để `uv` chọn trình thông dịch tương thích. Để so sánh điểm lịch sử, kho mã cục bộ cần có tag `v2.2.1`.
 
 ```powershell
 uv sync --locked --all-groups --python 3.14.3
-uv lock --check #Phiên bản đã kiểm chứng là Python 3.14.3; có thể bỏ --python 3.14.3 để uv dùng Python >= 3.11 sẵn có.
+uv lock --check
 uv run --locked --all-groups python scripts/ast_guards.py
 uv run --locked --all-groups python scripts/verify_contracts.py
 uv run --locked --all-groups python scripts/ml_test_score_audit.py --json
@@ -332,6 +367,8 @@ Cần Docker và Compose hỗ trợ `!reset`, `!override`. [Git loại trừ](.g
 Trước khi chạy toàn bộ kiểm thử, khôi phục các bộ dữ liệu và kết quả đã khóa trong `ml/data/processed/` từ nguồn tin cậy.
 Đặt hai bộ tệp phục vụ trong `ml/artifacts/v12/runtime/` và `ml/artifacts/v22/runtime/`, rồi đối chiếu 11 SHA-256 với [danh mục phát hành](backend/app/ml/release.json).
 
+[Script xác minh](scripts/verify_platform.py) dùng hai image `:local` với `--no-build --pull never`.
+Nếu đã có đúng hai image của phiên bản cần kiểm tra, có thể bỏ qua hai lệnh `docker build` bên dưới.
 ```powershell
 uv run --locked --all-groups python scripts/verify_compose.py
 uv run --locked --all-groups pytest -W error -v tests/test_v3_systems_platform.py tests/test_v3_exploration_and_monitoring.py
@@ -349,11 +386,11 @@ uv run --locked --all-groups python scripts/benchmark_latency.py --mode asgi
 uv run --locked --all-groups python scripts/benchmark_latency.py --mode container-disk-load --concurrency 25,50
 ```
 
-## 9. Giới hạn, mô hình đe dọa và hướng phát triển
+## 9. Giới hạn, threat model và hướng phát triển
 
 - **Quyền quản trị.** [Cấu hình phát hành](infra/docker-compose.release.yml) bắt buộc xác thực. Bảo vệ `X-Admin-Token` và tách riêng `FRAUD_EXPLORATION_SALT`. Token hợp lệ vẫn nhận HTTP 409 nếu ứng viên chưa đủ điều kiện thay Champion.
-- **Dữ liệu nhạy cảm.** Snapshot chứa khóa tổng hợp \card_uid` (`card1 + addr1`, không phải số thẻ PAN) và số tiền. Hạn chế quyền đọc và thời gian lưu outbox. Theo dõi giao dịch đến trễ và giới hạn 500 sự kiện gần nhất trên mỗi thực thể của Redis.
+- **Dữ liệu nhạy cảm.** Snapshot chứa khóa tổng hợp `card_uid` (`card1 + addr1`, không phải số thẻ thanh toán PAN) và số tiền. Hạn chế quyền đọc và thời gian lưu outbox. Theo dõi giao dịch đến trễ và giới hạn 500 sự kiện gần nhất trên mỗi thực thể của Redis.
 - **Dung lượng image.** Backend sau lần build cuối có 382.411.208 byte. So với mốc lịch sử 400.000.000 byte của [v2.2.0](docs/03-performance/latency-benchmark-report.md), phần chênh lệch là 17.588.792 byte. Cần đo lại mỗi khi đổi phụ thuộc.
 - **Migration trên bảng lớn.** Lập kế hoạch backfill, đo thời gian giữ khóa và kiểm tra rollback trước rolling deploy. Downgrade 0009 làm mất metadata trong hai cột mới.
-- **Chi phí quét outbox.** [Truy vấn `PENDING_AGE`](backend/app/services/projection_batcher.py) tìm `min(created_at)` trên các hàng chưa chiếu. [Chỉ mục hiện có](backend/app/db/models.py) dùng `transaction_id`. Nên đo kế hoạch truy vấn trước khi bổ sung partial index trên `created_at` với điều kiện `WHERE NOT projected`.
+- **Chi phí quét outbox.** [Truy vấn `PENDING_AGE`](backend/app/services/projection_batcher.py) tìm `min(created_at)` trên các hàng chưa có `projected=true`. [Chỉ mục hiện có](backend/app/db/models.py) dùng `transaction_id`. Nên đo kế hoạch truy vấn trước khi bổ sung partial index trên `created_at` với điều kiện `WHERE NOT projected`.
 - **Nhãn trễ và năng lực phục vụ.** Ưu tiên theo dõi một nhóm giao dịch mới qua 30–60 ngày để đối chiếu tổn thất và chi phí kiểm tra. Đo lại goodput cùng tỷ lệ HTTP 503 dưới tải kéo dài trước khi thay đổi giới hạn tiếp nhận.
