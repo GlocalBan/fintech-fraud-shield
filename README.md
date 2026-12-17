@@ -1,14 +1,12 @@
 # Fintech Fraud Shield
 
+[1. Tổng quan](#1-kết-luận-và-chỉ-số-của-bản-phát-hành) · [2. Chi phí](#2-bài-toán-ra-quyết-định-theo-chi-phí) · [3. Dữ liệu](#3-dữ-liệu-kiểm-định-theo-thời-gian-và-phòng-ngừa-rò-rỉ) · [4. Mô hình](#4-mô-hình-calibration-và-quyết-định-giữ-champion) · [5. Kiến trúc](#5-kiến-trúc-phục-vụ-giao-dịch-của-v300) · [6. Giám sát](#6-giám-sát-vòng-kín-và-đánh-giá-chính-sách-phản-thực) · [7. Kiểm chứng](#7-kiểm-chứng-hiệu-năng-và-mức-độ-sẵn-sàng-của-hệ-thống-ml) · [8. Tái lập](#8-cấu-trúc-kho-mã-và-hướng-dẫn-tái-lập) · [9. Giới hạn](#9-giới-hạn-threat-model-và-hướng-phát-triển)
 ## 1. Kết luận và chỉ số của bản phát hành
 
-Fintech Fraud Shield chấm điểm rủi ro gian lận trong lúc xử lý giao dịch thanh toán.
-Với mỗi giao dịch, hệ thống chọn duyệt, chuyển sang kiểm tra thủ công hoặc chặn dựa trên xác suất gian lận và số tiền có thể mất.
-Quyết định phải nhất quán khi khách hàng gửi lại yêu cầu, kể cả khi nhiều tiến trình cùng xử lý một thẻ.
+Fintech Fraud Shield `v3.0.0` (`4e8cb3b`) chấm điểm giao dịch với ACID single-TX, đạt p95 `REVIEW` cao nhất 27,284 ms trên ASGI host và tách xử lý sự kiện sang slim worker 119,5 MB.
+Ở `c=50`, từ mốc 84,377 RPS khi v1.2.0 chạy một worker và bão hòa kết nối DB, hệ thống đạt trung vị 291,022 RPS thành công với ba worker, đồng thời hỗ trợ bounded exploration và đối soát Chronon với `max_abs_diff = 0.0` trên mẫu thử.
 
-**Bản phát hành `v3.0.0` trên `main` (commit `4e8cb3b`) giữ nguyên Champion `v1.2.0`.**
-Ứng viên `v2.2.0` đạt cả bảy kiểm tra thành phần nhưng làm tăng tổn thất mô phỏng.
-Bản phát hành được chấp thuận với [ngoại lệ về hiệu năng](CHANGELOG.md) vì hệ thống từ chối một phần yêu cầu khi tải cao và goodput giảm ở mức tải thấp hơn.
+Champion vẫn là `v1.2.0` vì cả ba ứng viên đều làm tăng tổn thất mô phỏng. [Waiver hiệu năng](CHANGELOG.md) ghi nhận 56/450 phản hồi HTTP 503 tại `c=50` và goodput giảm 8,87% tại `c=25` so với PR-16.
 
 | Hạng mục | Kết quả đã ghi nhận | Tầng bằng chứng |
 | --- | --- | --- |
@@ -91,7 +89,11 @@ Cần một nhóm giao dịch mới có nhãn trưởng thành để xác nhận
 ### Hợp đồng 16 đặc trưng tại thời điểm giao dịch
 
 [Hợp đồng v2.0](contracts/feature-contract.json) cố định thứ tự 16 cột và `schema_hash`.
-Năm trường đầu mô tả giao dịch hiện tại. Các trường còn lại mô tả lịch sử thẻ, thiết bị và quan hệ giữa các thực thể.
+
+- **Giao dịch hiện tại** gồm `TransactionAmt`, `ProductCD`, `card1`, `addr1` và `P_emaildomain`.
+- **Tần suất và chi tiêu theo thẻ** gồm `card_tx_count_1h`, `card_tx_count_24h`, `card_amount_sum_1h` và `card_amount_sum_24h`.
+- **Lịch sử thiết bị và email** gồm `device_tx_count_1h`, `device_tx_count_24h` và `distinct_cards_per_email_24h`.
+- **Liên kết giữa các thực thể** gồm `device_distinct_cards_24h`, `distinct_cards_per_device_1h`, `distinct_devices_per_card_7d` và `distinct_email_keys_per_card_7d`.
 
 - Với giao dịch tại thời điểm UTC `t`, cửa sổ `[t-W, t)` lấy cả sự kiện tại `t-W` và loại toàn bộ sự kiện trùng `t`.
 - Lịch sử rỗng hoặc thiếu khóa thực thể cho giá trị 0. Tổng tiền được cộng theo cent trước khi đổi sang USD.
@@ -120,7 +122,8 @@ Sai số bằng 0 ở mẫu nhỏ chưa xác nhận tính nhất quán liên t�
 ### So sánh trên cùng tập holdout
 
 [Hồ sơ mô hình](docs/04-ml-reports/model-card.md) so sánh 88.581 cặp dự đoán trên IEEE-CIS theo chính sách v1.1 với `λ = 0`.
-Tổn thất dưới đây là kết quả mô phỏng trên nhãn quan sát được.
+Giữ `λ = 0` giúp tách ảnh hưởng của mô hình khỏi tải vận hành, trong khi bộ điều khiển hàng đợi điều chỉnh `λ` khi phục vụ trực tuyến.
+Trên cùng tập nhãn IEEE-CIS, tổn thất mô phỏng của Logistic là 279.862,016 USD và của Always-Approve là 469.609,220 USD.
 
 | Chỉ số | v1.2.0 | v2.0.0 | v2.1.0 | v2.2.0 |
 | --- | ---: | ---: | ---: | ---: |
@@ -141,6 +144,8 @@ Bước calibration của Shadow dùng hồi quy logistic với xác suất tổ
 
 ### Vì sao không thay mô hình đang phục vụ?
 
+v2.0.0 vượt Champion về PR-AUC (0,207288 so với 0,201642), CP@100 (79% so với 76%) và có E/O gần 1 hơn ở nhóm từ 500 USD (0,805398 so với 0,795506), nhưng tổn thất tăng 1.431,046 USD.
+ECE cũng cao hơn (0,005095 so với 0,004580). Theo mục 2, sai lệch xác suất gần ngưỡng quyết định có thể đổi hành động, nhưng ECE toàn tập chưa xác định được nguyên nhân tại ngưỡng.
 Ở nhóm từ 500 USD, tổng xác suất gian lận do Shadow dự báo gần số ca quan sát hơn.
 Tuy nhiên, dự báo đúng tổng số ca vẫn có thể phân bổ sai rủi ro giữa các giao dịch.
 Chi phí duyệt nhầm và chặn nhầm tăng nhiều hơn phần tiết kiệm từ kiểm tra thủ công.
@@ -153,6 +158,9 @@ Quyết định `HOLD_MODEL_PROMOTION` cho thấy điều kiện kinh tế đã 
 Kết luận hồi cứu `KEEP_CHAMPION` được báo cáo riêng.
 Trong kiểm thử với 2.000 cặp cùng chọn `BLOCK`, 60 lần chuyển sang `REVIEW` do exploration vẫn cho mức tiết kiệm trung bình bằng 0.
 
+**Kiểm tra độ bền trên ULB.** Trong [thử nghiệm phụ](docs/04-ml-reports/model-card.md), v2.0 giảm tổn thất mô phỏng từ 4.806,584 xuống 2.558,930 USD và tăng PR-AUC từ 0,034286 lên 0,769196 so với mốc nghiên cứu rc1 được ghi là v1.2.
+[Holdout ULB](docs/04-ml-reports/imbalance-ablation-study.md) kéo dài chưa đầy một tuần, chỉ có 52 ca dương tính trên 42.724 giao dịch. Kết quả này không thay đổi điều kiện triển khai trên IEEE-CIS.
+
 Nhánh nghiên cứu `feat/v3-apex-training` có trạng thái `HOLD_V3_RESEARCH`. Kết quả của nhánh này nằm ngoài phạm vi bản phát hành `v3.0.0` trên `main`.
 
 ## 5. Kiến trúc phục vụ giao dịch của v3.0.0
@@ -160,41 +168,56 @@ Nhánh nghiên cứu `feat/v3-apex-training` có trạng thái `HOLD_V3_RESEARCH
 [ADR-008](docs/02-architecture/adr/ADR-008-v3-single-tx-slim-worker-and-secure-defaults.md) mô tả cơ chế ghi giao dịch, giới hạn tải và worker.
 [ADR-009](docs/02-architecture/adr/ADR-009-v3-bounded-exploration-7proxy-drift-and-chronon-parity.md) bổ sung cách lưu quyết định, đối soát và triển khai tương thích ngược.
 
-```text
-POST /v1/scoring + Idempotency-Key
-  -> FastAPI / Gradient2 --------------------------> HTTP 503 + Retry-After
-  -> Redis Lua: sliding windows + config_epoch
-  -> PostgreSQL: history + config_epoch
-  -> ONNX Runtime: Champion -> policy + rules -> bounded exploration
-  -> PostgreSQL TX1: CTE + pg_advisory_xact_lock
-       |  transactions + fraud_predictions + review_cases? + scoring_outbox
-       |
-       +-> Redis projection -+-> AsyncProjectionBatcher -> projected
-       |                     +-> HTTP 200
-       +-> Shadow runner -> shadow_predictions
-       +-> Outbox relay -> Redpanda / Kafka -> slim worker -> event sink
-       +-> Chronon snapshot -> DuckDB replay
+```mermaid
+flowchart TB
+    subgraph sync["Sync Hot Path"]
+        C["Client POST /v1/scoring"] --> F["FastAPI + Gradient2"]
+        F --> X["HTTP 503 + Retry-After"]
+        F --> H["Redis Lua + PostgreSQL history"] --> M["ONNX Champion + policy, rules và exploration"]
+        M --> T["PostgreSQL TX1: CTE + advisory lock"] --> P["Redis projection"] --> Y["HTTP 200"]
+    end
+    subgraph bg["Async Plane"]
+        A["AsyncProjectionBatcher + sweeper"]
+        S["Shadow runner"] --> V["shadow_predictions"]
+        O["Outbox relay"] --> K["Redpanda / Kafka"] --> W["Slim worker"] --> E["Kho sự kiện"]
+        N["Chronon"] --> Q["DuckDB replay"]
+    end
+    P --> A
+    T --> S
+    T --> O
+    T --> N
 ```
 
-### Từ yêu cầu đến quyết định
+<details>
+<summary>Ví dụ payload POST /v1/scoring (khớp OpenAPI v1.1.0)</summary>
 
-[FastAPI](backend/app/api/routes.py) nhận giao dịch theo [OpenAPI v1.1.0](contracts/openapi.yaml).
-[Gradient2](backend/app/core/admission_control.py) điều chỉnh số yêu cầu đồng thời theo độ trễ từng worker.
-Khi hết khả năng tiếp nhận hoặc đã sử dụng ít nhất 85% dung lượng DB connection pool, dịch vụ trả `503` kèm `Retry-After: 1`.
-Ứng dụng gọi API cần chờ theo chỉ dẫn và dùng lại cùng `Idempotency-Key`.
+Yêu cầu `application/json` với header `Idempotency-Key: sample`
+```json
+{
+  "external_tx_id": "demo", "amount": 120, "tx_timestamp": "2026-12-01T11:00:00Z",
+  "card_uid": "card_2001_addr_110",
+  "features": {"TransactionAmt": 120, "ProductCD": "W", "card1": 2001, "addr1": 110, "P_emaildomain": "gmail.com"}
+}
+```
 
-Redis Lua đọc lịch sử và phiên bản cấu hình trong cùng lượt truy cập.
-[Lua CAS](backend/app/services/config_cache.py) so sánh `config_epoch` để phiên bản cũ không ghi đè phiên bản mới.
-Truy vấn lịch sử trên PostgreSQL đối chiếu lại phiên bản đã commit, kể cả khi Redis chưa nhận được thông báo thay đổi.
+Phản hồi HTTP 200 minh họa từ fixture, không dùng để suy ra điểm thực của yêu cầu trên.
+```json
+{
+  "transaction_id": "demo", "calibrated_prob": 0.2, "decision": "REVIEW", "latency_ms": 1.0,
+  "model_version": "v1.2.0-DualONNX-c0743ae9a25e7975",
+  "schema_hash": "0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140"
+}
+```
 
-[Luồng chấm điểm](backend/app/services/scoring_service.py) chạy suy luận trước bước ghi.
-Với quyết định khác `APPROVE`, dịch vụ lấy thêm các yếu tố giải thích.
-Shadow nhận việc bất đồng bộ sau khi giao dịch được ghi thành công.
+</details>
+
+[FastAPI](backend/app/api/routes.py) nhận yêu cầu theo [OpenAPI v1.1.0](contracts/openapi.yaml). [Gradient2](backend/app/core/admission_control.py) điều chỉnh giới hạn theo độ trễ từng worker. Khi hết slot hoặc DB connection pool đạt 85%, API trả `503`. Client chờ theo `Retry-After: 1` rồi thử lại với cùng `Idempotency-Key`.
+Redis Lua đọc sliding windows và cấu hình cùng lượt. [Lua CAS](backend/app/services/config_cache.py) ngăn ghi đè bằng `config_epoch` cũ. PostgreSQL đối chiếu phiên bản đã commit ngay cả khi Redis chưa nhận thông báo.
+[Luồng chấm điểm](backend/app/services/scoring_service.py) chạy ONNX Runtime trước bước ghi, lấy giải thích cho quyết định khác `APPROVE` và giao việc cho Shadow sau commit.
 
 ### Bảo toàn ACID và xử lý yêu cầu trùng
 
-Trên hot path, hệ thống dùng một giao dịch ghi duy nhất (single-TX). Trong TX1, một CTE ghi giao dịch, dự đoán, hồ sơ cần kiểm tra nếu có và outbox.
-Lệnh `pg_advisory_xact_lock` khóa theo thẻ trong phạm vi giao dịch.
+Trên hot path, một CTE trong TX1 (single-TX) ghi giao dịch, dự đoán, hồ sơ nếu cần và outbox. `pg_advisory_xact_lock` khóa theo thẻ đến hết giao dịch.
 Khi khởi động, [backend](backend/app/main.py) kiểm tra `synchronous_commit` và từ chối chạy bản phát hành nếu giá trị là `off`.
 
 | Tình huống | Hành vi đã kiểm thử |
@@ -213,20 +236,23 @@ Xem [hợp đồng sự kiện và khóa](contracts/events-and-locks.md) cùng [
 - [Outbox relay](backend/app/workers/outbox_relay.py) cập nhật `published` sau xác nhận của broker. Việc phát sự kiện và cập nhật lịch sử có hai trạng thái xác nhận độc lập.
 - Trên `transactions.scored`, khóa Kafka là `card_uid`. [Consumer](backend/app/workers/stream_consumer.py) loại sự kiện trùng bằng `event_id`, có giá trị bằng `transaction_id`.
 
-[Migration 0009](backend/alembic/versions/0009_outbox_isolated_columns.py) áp dụng Expand-and-Contract bằng cách thêm hai cột riêng cho `traceparent` và `chronon_snapshot`.
-Trigger chuyển metadata từ payload cũ khi backfill và trong thời gian các phiên bản cùng ghi.
-Khi rollback ứng dụng về `v2.2.1`, bộ lọc cũ vẫn loại được hai khóa nội bộ `_policy` và `_shadow`.
-
-Relay loại các khóa bắt đầu bằng `_` ở mọi cấp của JSON và truyền `traceparent` qua header Kafka.
-Phép đo `L1_RUNTIME` xác nhận cùng dấu vết W3C qua HTTP, TX1, Kafka và nhật ký consumer.
+[Migration 0009](backend/alembic/versions/0009_outbox_isolated_columns.py) áp dụng Expand-and-Contract, tách `traceparent` và `chronon_snapshot` thành hai cột. Trigger chuyển metadata khi backfill và khi các phiên bản cùng ghi. Bộ lọc v2.2.1 vẫn loại được `_policy` và `_shadow` khi rollback.
+Relay loại khóa bắt đầu bằng `_` ở mọi cấp JSON và chuyển `traceparent` qua header Kafka. `L1_RUNTIME` xác nhận dấu vết W3C khớp từ HTTP qua TX1, Kafka tới nhật ký consumer.
 [Image worker](infra/Dockerfile.worker) tách khỏi môi trường suy luận. Backend và worker chạy dưới tài khoản non-root có UID `10001`, dùng read-only root filesystem và không dùng bind-mount.
 
 ## 6. Giám sát vòng kín và đánh giá chính sách phản thực
 
 ### Thu thập nhãn có kiểm soát
 
-Khi hệ thống luôn chặn một loại giao dịch, kết quả nếu cho phép thanh toán có thể không bao giờ được quan sát.
-Đây là vấn đề selective labels. [Bounded exploration](backend/app/services/exploration.py) tạo cơ hội kiểm tra một phần nhóm bị chặn, trong giới hạn sau.
+Chặn tất định có thể khiến kết quả giao dịch không bao giờ được quan sát (selective labels). [Bounded exploration](backend/app/services/exploration.py) đưa một phần nhóm này vào kiểm tra thủ công.
+
+```mermaid
+flowchart LR
+    B["ML BLOCK <= 150 USD"] --> R["HMAC-SHA256 3% -> REVIEW"] --> T["TX1: raw_decision + propensity"]
+    T --> L["Nhãn sớm và chargeback"]
+    L --> O["OPE: DR + CUPED + GST"] --> G["Quản trị Champion/Shadow"]
+    L --> D["7 proxy drift"] --> G
+```
 
 - Chỉ xét quyết định `BLOCK` từ mô hình với số tiền tối đa 150 USD. Mọi quyết định từ quy tắc được giữ nguyên.
 - HMAC-SHA256 kết hợp `external_tx_id` với salt dùng chung giữa các worker để gán nhóm ổn định. Bản phát hành mặc định chuyển khoảng 3% số giao dịch đủ điều kiện sang `REVIEW`.
@@ -239,23 +265,13 @@ Khi hệ thống luôn chặn một loại giao dịch, kết quả nếu cho ph
 Nếu nhóm quan sát chỉ có `BLOCK` và `REVIEW`, hệ thống từ chối ước lượng chính sách đích chọn `APPROVE` vì thiếu overlap.
 Xác suất được đưa đi kiểm tra và xác suất đã nhận được nhãn trưởng thành là hai đại lượng khác nhau.
 
-CUPED dùng thông tin có trước can thiệp để giảm phương sai khi phù hợp.
-Kiểm định tuần tự theo nhóm (GST) dùng phương pháp Lan-DeMets với biên O'Brien-Fleming và lịch phân tích định trước.
-Cần chọn trước kiểm định chính để giữ ngân sách sai số khi xem kết quả nhiều lần.
+CUPED dùng thông tin trước can thiệp để giảm phương sai. Kiểm định tuần tự theo nhóm (GST) dùng Lan-DeMets với biên O'Brien-Fleming.
+Cần chọn trước kiểm định chính và lịch phân tích để kiểm soát ngân sách sai số khi xem kết quả nhiều lần.
 
 ### Phát hiện thay đổi quan hệ giữa đặc trưng và nhãn
 
-[Bộ giám sát tổng hợp](ml/src/composite_drift.py) theo dõi bảy nhóm tín hiệu.
-
-1. Phân phối từng đặc trưng.
-2. Phân phối điểm và tỷ trọng từng hành động.
-3. Độ rộng khoảng Venn-ABERS và sai số calibration theo nhóm số tiền.
-4. Bất đồng giữa Champion và Shadow.
-5. Tín hiệu nghiệp vụ từ nhãn sớm theo nguồn hồ sơ.
-6. Độ tươi của nhãn và dữ liệu exploration.
-7. Thay đổi từ nguồn dữ liệu và vùng thiếu quan sát.
-
-Khi tính bất đồng, hệ thống so `raw_decision` với `shadow_decision` để loại ảnh hưởng của exploration.
+[Bộ giám sát tổng hợp](ml/src/composite_drift.py) theo dõi bảy nhóm tín hiệu gồm phân phối đặc trưng, điểm và tỷ trọng hành động, khoảng Venn-ABERS và sai số calibration theo nhóm số tiền, bất đồng giữa mô hình, nhãn sớm theo nguồn hồ sơ, độ tươi của nhãn và dữ liệu exploration, cùng thay đổi từ nguồn dữ liệu và vùng thiếu quan sát.
+Để loại ảnh hưởng của exploration, hệ thống so `raw_decision` với `shadow_decision`.
 
 [Thí nghiệm concept drift](docs/04-ml-reports/drift-report.md) giữ nguyên 400 vector, điểm và hành động, rồi đổi 200 nhãn của nhóm exploration từ 0 sang 1.
 Phân phối đặc trưng ổn định nhưng quan hệ $P(Y \mid X)$ thay đổi.
@@ -304,7 +320,7 @@ Ba lượt đo ngắn chưa đủ để tách ảnh hưởng của từng thay �
 
 [Waiver của v3.0.0](CHANGELOG.md) ghi nhận cả hai giới hạn.
 Lượt đo riêng với `--profile` xác nhận `write_scopes=1` và `tx2_ms=0.000` trên các yêu cầu thành công.
-Độ trễ ASGI tuần tự và p95 dưới tải đồng thời phản ánh hai điều kiện đo khác nhau.
+Độ trễ ASGI tuần tự và p95 dưới tải đồng thời phản ánh hai điều kiện đo khác nhau. Trong hai phép đo riêng, p95 của 100 yêu cầu liên tiếp trên cùng thẻ sau warmup là 19,116 ms, còn p95 đến khi nhận header HTTP 503 lúc quá tải là 0,848 ms.
 
 ### Mức độ sẵn sàng theo Google ML Test Score
 
@@ -326,13 +342,11 @@ Nhóm mô hình giới hạn điểm chung ở 3,0 vì còn thiếu đối chi�
 
 ### Khoảng trống quan sát thực tế (Production Observation Gap)
 
-| Bằng chứng còn thiếu | Trạng thái |
-| --- | --- |
-| Chargeback sau 30–60 ngày và tương quan giữa các tín hiệu thay thế với tổn thất thực | `NOT_VERIFIED` |
-| Ít nhất 312 mẫu exploration độc lập có kết quả kiểm toán | `NOT_VERIFIED` |
-| Hiệu quả tài chính, chi phí `REVIEW` và tải hàng đợi dài hạn | `NOT_VERIFIED` |
-| Độ bao phủ và phân bố tác động giữa các nhóm khách hàng | `NOT_VERIFIED` |
-| Cảnh báo từ nguồn dữ liệu đến người trực, tuổi mô hình, SLO và sai lệch đặc trưng liên tục | `NOT_VERIFIED` |
+- Chargeback sau 30–60 ngày và tương quan giữa các tín hiệu thay thế với tổn thất thực — `NOT_VERIFIED`
+- Ít nhất 312 mẫu exploration độc lập có kết quả kiểm toán — `NOT_VERIFIED`
+- Hiệu quả tài chính, chi phí `REVIEW` và tải hàng đợi dài hạn — `NOT_VERIFIED`
+- Độ bao phủ và phân bố tác động giữa các nhóm khách hàng — `NOT_VERIFIED`
+- Cảnh báo từ nguồn dữ liệu đến người trực, tuổi mô hình, SLO và sai lệch đặc trưng liên tục — `NOT_VERIFIED`
 
 ## 8. Cấu trúc kho mã và hướng dẫn tái lập
 
@@ -348,8 +362,9 @@ Nhóm mô hình giới hạn điểm chung ở 3,0 vì còn thiếu đối chi�
 +-- docs/        # Quyết định kiến trúc, báo cáo ML và hiệu năng
 ```
 
-### Chuẩn bị môi trường
+### A. Xác minh nhanh sau khi `git clone`
 
+Các bước này không cần dữ liệu riêng hay trọng số. Riêng `verify_compose.py` cần Docker Compose để kiểm tra cấu hình, không khởi động dịch vụ.
 Chạy PowerShell tại thư mục gốc. [Cấu hình dự án](pyproject.toml) yêu cầu Python từ 3.11 và tách các nhóm phụ thuộc theo nhiệm vụ.
 Môi trường đã kiểm chứng dùng Python 3.14.3. Nếu đã có Python >= 3.11, có thể bỏ `--python 3.14.3` để `uv` chọn trình thông dịch tương thích. Để so sánh điểm lịch sử, kho mã cục bộ cần có tag `v2.2.1`.
 
@@ -358,19 +373,28 @@ uv sync --locked --all-groups --python 3.14.3
 uv lock --check
 uv run --locked --all-groups python scripts/ast_guards.py
 uv run --locked --all-groups python scripts/verify_contracts.py
+uv run --locked --all-groups python scripts/verify_compose.py
 uv run --locked --all-groups python scripts/ml_test_score_audit.py --json
 ```
 
-### Kiểm thử tích hợp và xác minh bản phát hành
+### B. Tái lập đầy đủ kiểm thử tích hợp, Docker và benchmark
 
 Cần Docker và Compose hỗ trợ `!reset`, `!override`. [Git loại trừ](.gitignore) dữ liệu và trọng số.
 Trước khi chạy toàn bộ kiểm thử, khôi phục các bộ dữ liệu và kết quả đã khóa trong `ml/data/processed/` từ nguồn tin cậy.
 Đặt hai bộ tệp phục vụ trong `ml/artifacts/v12/runtime/` và `ml/artifacts/v22/runtime/`, rồi đối chiếu 11 SHA-256 với [danh mục phát hành](backend/app/ml/release.json).
 
+```powershell
+$bundles = (Get-Content -Raw -Encoding utf8 backend/app/ml/release.json | ConvertFrom-Json).bundles
+foreach ($v in $bundles.PSObject.Properties) {
+    foreach ($f in $v.Value.PSObject.Properties) {
+        $path = "ml/artifacts/$($v.Name)/runtime/$($f.Name)"
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -ne $f.Value) { throw $path }
+    }
+}
+```
 [Script xác minh](scripts/verify_platform.py) dùng hai image `:local` với `--no-build --pull never`.
 Nếu đã có đúng hai image của phiên bản cần kiểm tra, có thể bỏ qua hai lệnh `docker build` bên dưới.
 ```powershell
-uv run --locked --all-groups python scripts/verify_compose.py
 uv run --locked --all-groups pytest -W error -v tests/test_v3_systems_platform.py tests/test_v3_exploration_and_monitoring.py
 uv run --locked --all-groups pytest -v tests/ --tb=short
 docker build -f infra/Dockerfile.backend -t fintech-fraud-shield/backend:local .
