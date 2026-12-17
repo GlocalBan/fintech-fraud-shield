@@ -57,7 +57,7 @@ def test_queue_roundtrip(stack):
         try:
             async with db.session() as session:
                 revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
-                assert revision.startswith("0008" if present else "0005")
+                assert revision.startswith("0009" if present else "0005")
                 rows = (
                     await session.execute(
                         text("""SELECT column_name, is_nullable,column_default::float
@@ -79,7 +79,7 @@ def test_queue_roundtrip(stack):
         command.upgrade(cfg, "head")
     asyncio.run(check(True))
     command.check(cfg)
-    print("0008 -> 0005 -> head defaults 0/4, Alembic check passed")
+    print("0009 -> 0005 -> head defaults 0/4, Alembic check passed")
 
 
 @pytest.mark.asyncio
@@ -133,6 +133,7 @@ async def test_throttle_and_replay(live, monkeypatch):
         assert penalty == out_penalty == payload["_policy"]["queue_lambda"] == payload["_shadow"]["queue_lambda"]
         assert cost == out_cost == 4 + penalty == payload["_policy"]["effective_review_ops_cost"]
         assert action == evaluate_decision(prob, float(amount), lambda_queue_penalty=penalty).action
+    await state.projection_batcher.flush()
     producer = AsyncMock()
     assert await relay_batch(state.db, producer, 200) == 160
     messages = [json.loads(c.kwargs["value"]) for c in producer.send_and_wait.call_args_list]

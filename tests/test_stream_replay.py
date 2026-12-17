@@ -105,6 +105,7 @@ async def test_live_replay(streaming, tmp_path):
                     )
                 ).one()
 
+        await app.state.shadow.queue.join()
         await app.state.projection_batcher.flush()
         assert await counts() == (n, n, 0, 0)
 

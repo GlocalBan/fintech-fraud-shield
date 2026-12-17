@@ -25,9 +25,18 @@ class Gradient2:
         ms = max(2.0, ms)
         self.actual = 0.2 * ms + 0.8 * self.actual if self.actual else ms
         # Both EWMAs sample the same RTT. Cascading them doubles the lag on a step in load.
-        self.noload = max(2.0, 0.1 * ms + 0.9 * self.noload) if self.noload else ms
+        if not self.noload:
+            self.noload = ms
+        elif ms < self.noload:
+            self.noload = 0.1 * ms + 0.9 * self.noload
+        else:
+            self.noload = 0.002 * ms + 0.998 * self.noload
         gradient = self.noload / self.actual
-        self.limit = max(self.minimum, min(self.maximum, self.limit * gradient + math.sqrt(self.limit)))
+        # Never offset contraction with additive growth.
+        next_limit = self.limit * gradient
+        if gradient >= 1.0:
+            next_limit += math.sqrt(self.limit)
+        self.limit = max(self.minimum, min(self.maximum, next_limit))
 
 
 class Admission:
@@ -48,8 +57,17 @@ class Admission:
             return await response(scope, receive, send)
         guard.inflight += 1
         start = perf_counter()
+        success = False
+
+        async def capture(message):
+            nonlocal success
+            if message["type"] == "http.response.start":
+                success = message["status"] == 200
+            await send(message)
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, capture)
         finally:
             guard.inflight -= 1
+        if success:
             guard.observe((perf_counter() - start) * 1000)

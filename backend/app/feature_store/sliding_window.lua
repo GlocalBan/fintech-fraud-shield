@@ -16,8 +16,9 @@ end
 local mail, edge_limit = ARGV[11], tonumber(ARGV[12])
 -- A per-card lease covers the speculative read through committed projection.
 -- It never serializes unrelated cards that share a domain or device.
+local repairing = ARGV[18] == '1'
 local owner = ARGV[17]
-if owner then
+if owner and owner ~= '' then
     local prior = redis.call("GET", KEYS[7])
     if read_only then
         if prior and prior ~= owner then return {"busy"} end
@@ -48,7 +49,11 @@ local receipt = redis.call('GET', KEYS[3])
 if receipt then
     -- A later event may already have pruned the original inclusive lower bound.
     local saved = cmsgpack.unpack(receipt)
-    if saved[1] == fingerprint then return reply(saved[2]) end
+    if saved[1] == fingerprint then
+        -- Preserve the first writer's provenance across retries and competing sweepers.
+        if repairing then saved[2][17] = saved[3] or 0 end
+        return reply(saved[2])
+    end
     if not read_only then
         return redis.error_reply('ERR conflicting external_tx_id')
     end
@@ -151,7 +156,8 @@ if not read_only then
         redis.call('HSET', KEYS[5], 'ewma', string.format('%.17g', ewma),
                    'lambda', string.format('%.17g', next_price))
     end
-    redis.call('SET', KEYS[3], cmsgpack.pack({fingerprint, result}), 'EX', ttl)
+    redis.call('SET', KEYS[3], cmsgpack.pack({fingerprint, result, repairing and 1 or 0}), 'EX', ttl)
+    if repairing then result[17] = 1 end
 end
 
 return reply(result)

@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.0.0] - 2026-12-17
+> **Release Waiver:** `11/11` WAVE_16 audit findings closed (`0 P0/P1/P2`), `207/207` tests passing (`0` warnings), Champion `v1.2.0` unchanged (`HOLD_MODEL_PROMOTION` for `v2.2.0`). Performance note: at `c=50`, `G-01` caps 3 workers at `48` floor slots (`56/450` `HTTP 503`, `291.022` `200`-goodput RPS, `+3.28%` vs `PR-16`, `p95 -15.18 ms`); `c=25` median `259.550` RPS (`-8.87%` vs `PR-16`, `0` errors).
+Addressed all 11 findings from WAVE_16 Fresh-Session Read-Only Cold Audit (Codex) + Cross-Family Code Review (Gemini).
+
+- **F01–F03.** Apply migration 0009 before updating writers and relays. Keep trace and Chronon metadata in dedicated outbox columns for v2.2.1 replay and publish compatibility. Use pre-exploration decisions for mSPRT. Verify the worker distribution allowlist and forbidden module imports.
+- **F04–F06.** Retry projection updates separately, count only failed IDs, preserve degraded state on recovery and sweep rows pending for over five seconds. Cap inline repairs at five per request.
+- **F07–F08.** Reject unsupported target actions in OPE and require exact slice loss and calibration residual assertions in the [ML Test Score](docs/04-ml-reports/ml-test-score-v3.md).
+- **F09–F10.** Check PostgreSQL durability at startup. Set `FRAUD_EXPLORATION_RATE=0.0` and recreate the backend to disable exploration.
+- **G-01.** Keep the admission limit low under sustained load. The [three-run benchmark](docs/03-performance/latency-benchmark-report.md) still fails the zero-error gate at c=50 with 56 admission rejections in 450 timed requests. Median successful throughput at c=25 fell 8.87% against PR-16.
+
 ## [Unreleased] · PR-17 · WAVE_15 · Bounded exploration and monitoring
 
 - Migrate to 0008 and provision a separate `FRAUD_EXPLORATION_SALT` before release. Route 3% of eligible model blocks up to USD 150 to review. Keep hard rules binding and record propensities in TX1.

@@ -1,4 +1,4 @@
-# ML Test Score · PR-17
+# ML Test Score · PR-18
 
 ## Automated Readiness
 
@@ -6,17 +6,17 @@
 
 Chạy `python scripts/ml_test_score_audit.py` tại gốc repo để dựng bảng hoặc thêm `--json` để lấy cả hai bộ 28 hàng. Script đọc cây hiện tại và nội dung tag bằng `git show`, kiểm tra đường dẫn, tên hàm và dấu hiệu kiểm chứng. Phải chạy riêng pytest và smoke release để xác nhận L2 và L1. Cột tag là kiểm kê mã lịch sử, không phải lần chạy lại test cũ.
 
-| Khu vực | v2.2.1 | PR-17 |
+| Khu vực | v2.2.1 | PR-18 |
 | --- | ---: | ---: |
 | Data | 3.5 | 4.0 |
-| Model | 3.0 | 3.0 |
+| Model | 2.5 | 3.0 |
 | Infrastructure | 5.5 | 5.5 |
 | Monitoring | 4.5 | 5.5 |
-| Overall = min | 3.0 | 3.0 |
+| Overall = min | 2.5 | 3.0 |
 
 Mốc 4,5 và mục tiêu 6,5 phải kiểm tra riêng cho từng khu vực và điểm thấp nhất. Chỉ gọi mức tổng thể là Exceptional khi điểm thấp nhất vượt 5,0.
 
-| ID | Tiêu chí | v2.2.1 | PR-17 | Phạm vi và giới hạn | Bằng chứng hiện tại |
+| ID | Tiêu chí | v2.2.1 | PR-18 | Phạm vi và giới hạn | Bằng chứng hiện tại |
 | --- | --- | ---: | ---: | --- | --- |
 | Data 1 | Schema đầu vào | 1.0 | 1.0 | Kiểm tra giá trị, thứ tự và cột lạ. | `tests/test_data_validation.py::test_extra_and_reordered_columns`<br>`tests/test_data_validation.py::test_invalid_features` |
 | Data 2 | Lợi ích từng feature | 0.0 | 0.0 | Chỉ có so sánh mô hình, thiếu ablation từng cột. | `docs/04-ml-reports/model-card.md` |
@@ -30,7 +30,7 @@ Mốc 4,5 và mục tiêu 6,5 phải kiểm tra riêng cho từng khu vực và 
 | Model 3 | Tuning toàn bộ hyperparameter | 0.0 | 0.0 | Có lựa chọn calibration, thiếu bằng chứng tuning toàn bộ. | `tests/test_policy_evaluation.py::test_selection_is_temporal_and_validation_only` |
 | Model 4 | Suy giảm theo tuổi model | 0.5 | 0.5 | Có AP theo tuần, chưa tách tác động của lịch retrain. | `docs/04-ml-reports/imbalance-ablation-study.md` |
 | Model 5 | So sánh baseline đơn giản | 1.0 | 1.0 | Gate với Logistic và Always-Approve. | `tests/test_policy_evaluation.py::test_promotion_fails_closed` |
-| Model 6 | Chất lượng theo lát | 1.0 | 1.0 | Kiểm tra bias và loss theo lát số tiền. | `tests/test_policy_evaluation.py::test_selection_is_temporal_and_validation_only`<br>`tests/test_policy_evaluation.py::test_slice_boundaries_and_realized_loss` |
+| Model 6 | Chất lượng theo lát | 0.5 | 1.0 | Kiểm tra bias và loss theo lát số tiền. | `tests/test_policy_evaluation.py::test_selection_is_temporal_and_validation_only`<br>`tests/test_policy_evaluation.py::test_slice_boundaries_and_realized_loss` |
 | Model 7 | Inclusion | 0.0 | 0.0 | Lát số tiền chưa đo tác động lên nhóm khách hàng. | `tests/test_policy_evaluation.py::test_slice_boundaries_and_realized_loss` |
 | Infrastructure 1 | Tái lập huấn luyện | 0.5 | 0.5 | Có seed và quy trình tái lập. Thiếu hai lần huấn luyện đối chứng. | `docs/04-ml-reports/model-card.md`<br>`ml/configs/train_config.yaml` |
 | Infrastructure 2 | Unit test đặc tả model | 1.0 | 1.0 | Kiểm tra khóa, fold, encoder và runtime. | `tests/test_onnx_parity.py::test_validation_thresholds`<br>`tests/test_rolling_v22.py::test_locked_runtime` |

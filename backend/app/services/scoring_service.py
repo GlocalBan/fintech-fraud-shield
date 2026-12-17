@@ -46,25 +46,37 @@ def rule_dict(rule):
     }
 
 
-async def project(db, store, condition, batcher):
-    # The Lua receipt makes concurrent projectors idempotent. Release SQL before network I/O.
-    pending = (
-        select(ScoringOutbox, Transaction)
-        .join(Transaction)
-        .where(~ScoringOutbox.projected, condition)
-        .order_by(Transaction.tx_timestamp, Transaction.id)
-    )
+INLINE_LIMIT = 5
+
+
+async def project(db, store, condition, batcher, repairs, *, sweep=False):
+    # PostgreSQL owns the work list. Release the read session before Redis I/O.
+    limit = 100 if sweep else INLINE_LIMIT - len(repairs)
+    if not limit:
+        return True
+    query = select(ScoringOutbox, Transaction).join(Transaction).where(~ScoringOutbox.projected, condition)
+    if sweep:
+        query = query.order_by(ScoringOutbox.created_at, Transaction.id)
+    else:
+        query = query.order_by(Transaction.tx_timestamp, Transaction.id)
     async with db.session() as session:
-        rows = (await session.execute(pending)).all()
+        rows = (await session.execute(query.limit(limit))).all()
     for event, tx in rows:
-        if await store.velocity(**history_args(tx), decision=event.payload.get("decision")) is None:
+        if tx.id in repairs:
+            continue
+        result = await store.velocity(**history_args(tx), decision=event.payload.get("decision"), repair=True)
+        if result is None:
             return False
-        batcher.enqueue_nowait(tx.id)
+        # An absent receipt means the original projection is unconfirmed. The
+        # repair bit survives a crash between EVALSHA and the database ACK.
+        recovered = result["_repaired"]
+        repairs[tx.id] = recovered
+        batcher.enqueue_nowait(tx.id, recovered=recovered)
     return True
 
 
 async def saturated_history(session, history, past, card, device, mail, hour, day):
-    # Only the Lua cap signal permits this query. Each value refers to one
+    # Use SQL for saturated sets or exhausted repair budgets. Each value refers to one
     # committed PostgreSQL snapshot, including ties evicted from a full ZSET.
     domain = func.nullif(func.lower(func.btrim(Transaction.features["P_emaildomain"].astext)), "")
     email = domain.concat("|").concat(Transaction.features["addr1"].astext)
@@ -143,7 +155,7 @@ def history_query(has_device, has_domain):
     ).where(*past)
 
 
-async def projected_history(db, store, tx, history, owner, batcher):
+async def projected_history(db, store, tx, history, owner, batcher, repairs):
     key = email_key(tx.features.get("P_emaildomain"), tx.features.get("addr1"))
     now = tx.tx_timestamp
     params = {
@@ -170,7 +182,7 @@ async def projected_history(db, store, tx, history, owner, batcher):
         return await store.velocity(**args, read_only=True, check_projection=True, owner=owner)
 
     if counts.pending:
-        if not await project(db, store, history_filters(**params)[0], batcher):
+        if not await project(db, store, history_filters(**params)[0], batcher, repairs):
             return fallback
         history = await refresh()
         if history is None:
@@ -186,14 +198,15 @@ async def projected_history(db, store, tx, history, owner, batcher):
             for i, (actual, required) in enumerate(zip(observed, expected, strict=True))
         )
 
-    if missing(history):
-        if sum(expected) > 3 * EDGE_CAP:
-            raise HTTPException(503)
+    if missing(history) and not counts.pending and sum(expected) <= INLINE_LIMIT:
         past = history_filters(**params)[1]
         async with db.session() as session:
             rows = (
                 await session.scalars(
-                    select(Transaction).where(*past).order_by(Transaction.tx_timestamp, Transaction.id)
+                    select(Transaction)
+                    .where(*past)
+                    .order_by(Transaction.tx_timestamp, Transaction.id)
+                    .limit(INLINE_LIMIT)
                 )
             ).all()
         for prior in rows:
@@ -202,10 +215,12 @@ async def projected_history(db, store, tx, history, owner, batcher):
         history = await refresh()
         if history is None:
             return fallback
-        if history.get("_busy") or missing(history):
+        if history.get("_busy"):
             raise HTTPException(503)
     observed = history["_card_week"], history["device_tx_count_24h"], history["_email_day"]
-    if history["cap_hit"] and any(got >= EDGE_CAP or got < need for got, need in zip(observed, expected, strict=True)):
+    if missing(history) or (
+        history["cap_hit"] and any(got >= EDGE_CAP or got < need for got, need in zip(observed, expected, strict=True))
+    ):
         async with db.session() as session:
             await saturated_history(session, history, *history_filters(**params)[1:])
     for private in ("_card_week", "_email_day", "cap_hit", "_cap_mask", "_config_token", "_config_epoch"):
@@ -268,7 +283,14 @@ def scoring_write(review):
             .cte("review")
         )
     return (
-        dependent(ScoringOutbox, request_hash="fingerprint", payload="document", **fields)
+        dependent(
+            ScoringOutbox,
+            request_hash="fingerprint",
+            payload="document",
+            traceparent="trace",
+            chronon_snapshot="snapshot",
+            **fields,
+        )
         .add_cte(*writes)
         .returning(ScoringOutbox.transaction_id)
     )
@@ -336,8 +358,9 @@ async def score(state, body, key, traceparent: str):
         leased = history is not None
         token = history["_config_token"] if leased else None
         epoch = history["_config_epoch"] if leased else None
+        repairs: dict = {}
         history, degraded, db_epoch = await projected_history(
-            state.db, state.store, tx, history, owner, state.projection_batcher
+            state.db, state.store, tx, history, owner, state.projection_batcher, repairs
         )
         config = await state.config.resolve(token, epoch, db_epoch)
         result, shadow, row, rule, queue_lambda, guard, audit, reasons, assignment = await predict(
@@ -351,10 +374,11 @@ async def score(state, body, key, traceparent: str):
             raise HTTPException(503)
         action = result["decision"]
         vector = row[0].tolist()
-        document = {**result, "_policy": audit, "_traceparent": traceparent}
+        document = {**result, "_policy": audit}
+        snapshot = None
         if state.settings.chronon_snapshot_enabled:
             # Preserve the precise float32 input. Replay joins raw columns on transaction_id.
-            document["_chronon_snapshot"] = {
+            snapshot = {
                 "schema_hash": SCHEMA_HASH,
                 "tx_ts": tx.tx_timestamp.isoformat(),
                 "card_uid": tx.card_uid,
@@ -387,6 +411,8 @@ async def score(state, body, key, traceparent: str):
                     "reasons": reasons,
                     "fingerprint": fingerprint,
                     "document": document,
+                    "trace": traceparent,
+                    "snapshot": snapshot,
                     "queue_price": audit["queue_lambda"],
                     "review_cost": audit["effective_review_ops_cost"],
                 },
@@ -402,12 +428,16 @@ async def score(state, body, key, traceparent: str):
                         raise HTTPException(409)
         if claimed is None:
             prior = event.payload.get("_policy", {})
-            repaired = event.projected or await project(
-                state.db, state.store, Transaction.id == event.transaction_id, state.projection_batcher
+            repaired = (
+                event.projected
+                or event.transaction_id in repairs
+                or await project(
+                    state.db, state.store, Transaction.id == event.transaction_id, state.projection_batcher, repairs
+                )
             )
             return (
                 {k: event.payload[k] for k in result},
-                bool(prior.get("degraded_mode")) or not repaired,
+                bool(prior.get("degraded_mode")) or repairs.get(event.transaction_id, False) or not repaired,
                 prior,
             )
 

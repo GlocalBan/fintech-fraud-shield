@@ -27,8 +27,12 @@ def doubly_robust_expected_loss(
     actions = ("APPROVE", "REVIEW", "BLOCK")
     if any(x.shape != y.shape or not np.isin(x, actions).all() for x in (a, b)):
         raise ValueError("Expected an aligned action pair per loss")
-    if np.any((p <= 0) | (p > 1) | ((p == 1) & (a != b))):
-        raise ValueError("Invalid propensity or deterministic non-overlap")
+    # One input batch represents one cohort. Never extrapolate to an unlogged arm.
+    support = np.unique(a[p > 0])
+    if not np.isin(b, support).all() or np.any((p == 1) & (a != b)):
+        raise ValueError("Target action lacks overlap support")
+    if np.any((p <= 0) | (p > 1)):
+        raise ValueError("Invalid propensity")
     weight = (a == b) / p
     ips = y * weight
     dr = target + (y - logged) * weight

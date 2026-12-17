@@ -16,7 +16,7 @@ TOLERANCE = 1e-6
 SNAPSHOT_QUERY = """
 SELECT jsonb_build_object('external_tx_id',t.external_tx_id,'device_id',t.device_id,
     'features',t.features,'amount',t.amount,'card_uid',t.card_uid,'tx_timestamp',t.tx_timestamp,
-    '_chronon_snapshot',o.payload->'_chronon_snapshot')
+    '_chronon_snapshot',o.chronon_snapshot)
 FROM transactions t JOIN scoring_outbox o ON t.id=o.transaction_id
 ORDER BY t.tx_timestamp,t.external_tx_id
 """

@@ -44,6 +44,7 @@ async def claim(db, limit: int, lease_ttl_seconds: int):
             ScoringOutbox.payload,
             ScoringOutbox.queue_lambda,
             ScoringOutbox.effective_review_ops_cost,
+            ScoringOutbox.traceparent,
         )
         .join(Transaction, Transaction.id == ScoringOutbox.transaction_id)
         .where(
@@ -103,13 +104,12 @@ async def relay_batch(db, producer, limit: int = 50, lease_ttl_seconds: int = 60
     acked_ids = []
     try:
         async with asyncio.timeout(lease_ttl_seconds):
-            for uid, card_uid, payload, queue_lambda, review_cost in rows:
+            for uid, card_uid, payload, queue_lambda, review_cost, trace in rows:
                 event = _public_payload(payload)
                 event["event_id"] = str(uid)
                 event["metadata"] = {"queue_lambda": queue_lambda, "effective_review_ops_cost": review_cost}
                 if limiter is not None:
                     await limiter.acquire()
-                trace = payload.get("_traceparent")
                 options = {"headers": [("traceparent", trace.encode("ascii"))]} if valid(trace) else {}
                 await producer.send_and_wait(
                     TOPIC,

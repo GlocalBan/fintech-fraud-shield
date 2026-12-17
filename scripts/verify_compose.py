@@ -69,7 +69,10 @@ def main():
     limits=LIMITS | WORKERS
     require(dev.keys() == LIMITS.keys() and release.keys()==limits.keys(),"Missing or unexpected Compose service")
     auth=release["backend"]["environment"]
-    require(auth.get("FRAUD_EXPLORATION_RATE")=="0.03" and len(auth.get("FRAUD_EXPLORATION_SALT") or "")>=16,
+    rate=float(auth["FRAUD_EXPLORATION_RATE"])
+    require(rate == float(os.environ.get("FRAUD_EXPLORATION_RATE") or "0.03") and 0 <= rate <= 0.05,
+            "Release exploration rate must be in [0, 0.05], default 0.03")
+    require(len(auth.get("FRAUD_EXPLORATION_SALT") or "")>=16,
             "Release must configure bounded exploration")
     require(auth.get("FRAUD_REQUIRE_ADMIN_TOKEN")=="true" and len(auth.get("FRAUD_ADMIN_TOKEN") or "")>=16,
             "Release backend must enforce admin credentials")

@@ -36,8 +36,23 @@ async def test_batch_shutdown_and_lease(live):
         if "unnest(" in sql.lower():
             captured.append(params[0])
 
+    # Race the shutdown flush with an outstanding lease, after the claim commits.
+    claimed, flushed_event = asyncio.Event(), asyncio.Event()
+
+    async def producing(*args, **kwargs):
+        claimed.set()
+        await flushed_event.wait()
+
+    async def shutdown():
+        await asyncio.wait_for(claimed.wait(), timeout=5)
+        try:
+            return await batch.stop_and_flush()
+        finally:
+            flushed_event.set()
+
     try:
-        flushed, sent = await asyncio.gather(batch.stop_and_flush(), relay_batch(state.db, AsyncMock()))
+        producer = AsyncMock(send_and_wait=producing)
+        flushed, sent = await asyncio.gather(shutdown(), relay_batch(state.db, producer))
         assert flushed is None and sent == 10
     finally:
         event.remove(state.db.engine.sync_engine, "before_cursor_execute", capture)
@@ -129,7 +144,7 @@ def test_gradient():
     for _ in range(15):
         guard.observe(130.0)
         limits.append(guard.limit)
-    assert 17 < min(limits) < 64
+    assert limits == [guard.minimum] * 15
     for _ in range(30):
         guard.observe(100.0)
     assert 16 <= guard.limit <= 64
@@ -206,7 +221,9 @@ async def test_trace_flow(live, capsys):
     assert trace[:36] == TRACE[:36] and trace != TRACE
     assert (await scoring.post(client, "trace", key="trace")).content == first.content
     async with state.db.session() as session:
-        assert await session.scalar(text("SELECT payload->>'_traceparent' FROM scoring_outbox")) == trace
+        assert await session.scalar(text("SELECT traceparent FROM scoring_outbox")) == trace
+    await state.shadow.queue.join()
+    await state.projection_batcher.flush()
     producer = AsyncMock()
     assert await relay_batch(state.db, producer) == 1
     args = producer.send_and_wait.await_args.kwargs
@@ -275,3 +292,194 @@ def test_benchmark_batch_accounting():
     for incomplete in ((169, 13, 0), (170, 3, 0), (170, 13, 1), (170, 2, 0)):
         with pytest.raises(ValueError):
             batch_ratio((20, 3, 0), incomplete, 150)
+
+
+def test_sustained_overload():
+    guard = Gradient2()
+    for _ in range(40):
+        guard.observe(10.0)
+    assert guard.limit == 64
+    for _ in range(100):
+        guard.observe(200.0)
+        assert guard.limit == 16
+    assert guard.noload == pytest.approx(200 - 190 * 0.998**100)
+    previous = guard.noload
+    guard.observe(10.0)
+    assert guard.noload == pytest.approx(previous * 0.9 + 1)
+
+
+@pytest.mark.asyncio
+async def test_validation_does_not_train_controller(live):
+    client, state = live
+    guard = state.admission
+    for i in range(8):
+        assert (await scoring.post(client, f"invalid-{i}", -1)).status_code == 422
+    assert guard.samples == guard.inflight == 0
+    assert (await scoring.post(client, "valid")).status_code == 200
+    assert guard.samples == 1
+
+
+@pytest.mark.asyncio
+async def test_projection_retry_sweep_and_sticky_degraded(live, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from backend.app.services import projection_batcher as projection
+
+    client, state = live
+    batch = state.projection_batcher
+    await batch.stop_and_flush()
+    healthy = await scoring.post(client, "healthy")
+    assert healthy.status_code == 200
+    original = state.store.velocity
+
+    async def failed_write(**kw):
+        if not kw.get("read_only"):
+            return None
+        return await original(**kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state.store, "velocity", failed_write)
+        failed = await scoring.post(client, "fail")
+        assert failed.headers["X-Fraud-Degraded-Mode"] == "true"
+    await state.shadow.queue.join()
+    attempts = {"mark": 0, "degraded": 0}
+    original_write = batch._write
+
+    async def fail(statement, ids):
+        name = "mark" if statement is projection.MARK else "degraded"
+        attempts[name] += 1
+        if name == "degraded" or attempts[name] == 1:
+            raise OperationalError("injected", {}, OSError("offline"))
+        return await original_write(statement, ids)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batch, "_write", fail)
+        await batch.flush()
+    assert attempts == {"mark": 2, "degraded": 3}
+    assert state.scoring_metrics.dropped._value.get() == 1
+    assert state.scoring_metrics.rows._value.get() == 1
+    async with state.db.transaction() as s:
+        assert await s.scalar(text("SELECT count(*) FROM scoring_outbox WHERE NOT projected")) == 1
+        await s.execute(text("UPDATE scoring_outbox SET created_at=now()-interval '10 seconds' WHERE NOT projected"))
+    # A fresh background task has no memory of the failed DEGRADED update.
+    batch.start()
+    async with asyncio.timeout(6):
+        while True:
+            async with state.db.session() as s:
+                if await s.scalar(text("SELECT bool_and(projected) FROM scoring_outbox")):
+                    break
+            await asyncio.sleep(0.05)
+    assert "fraud_projection_pending_age_seconds" in (await client.get("/metrics")).text
+    async with state.db.session() as s:
+        assert (
+            await s.scalar(
+                text("SELECT payload->'_policy'->'degraded_mode' FROM scoring_outbox WHERE transaction_id=:id"),
+                {"id": failed.json()["transaction_id"]},
+            )
+            is True
+        )
+    replay = await scoring.post(client, "fail")
+    assert replay.content == failed.content and replay.headers["X-Fraud-Degraded-Mode"] == "true"
+    assert (await scoring.post(client, "healthy")).headers["X-Fraud-Degraded-Mode"] == "false"
+
+
+@pytest.mark.asyncio
+async def test_hot_card_bounded_inline_and_sweep(live, monkeypatch):
+    client, state = live
+    batch = state.projection_batcher
+    await batch.stop_and_flush()
+    # Restore a backlog with no Redis receipts, as after an outage.
+    for i in range(12):
+        assert (await scoring.post(client, f"hot-{i}")).status_code == 200
+    await batch.flush()
+    await state.shadow.queue.join()
+    await state.store.io.run(state.redis.flushdb())
+    async with state.db.transaction() as s:
+        await s.execute(text("UPDATE transactions SET card_uid='hot'"))
+        await s.execute(text("UPDATE scoring_outbox SET projected=false,created_at=now()-interval '12 seconds'"))
+    original = state.store.velocity
+    repairs = []
+
+    async def track(**kw):
+        if not kw.get("read_only") and kw["external_tx_id"] != "fresh":
+            repairs.append(kw["external_tx_id"])
+        return await original(**kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state.store, "velocity", track)
+        body = {**scoring.body("fresh"), "card_uid": "hot", "tx_timestamp": "2026-12-01T11:00:01Z"}
+        reply = await client.post("/v1/scoring", json=body, headers={"Idempotency-Key": "fresh"})
+    assert len(repairs) == len(set(repairs)) == 5
+    assert reply.status_code == 200
+    await batch.flush()
+    async with state.db.session() as s:
+        assert await s.scalar(text("SELECT count(*) FROM scoring_outbox WHERE NOT projected")) == 7
+        assert await s.scalar(
+            text("SELECT feature_vector->>5 FROM fraud_predictions WHERE transaction_id=:id"),
+            {"id": reply.json()["transaction_id"]},
+        ) in ("12", "12.0")
+    await batch.sweep_pending()
+    await batch.flush()
+    async with state.db.session() as s:
+        assert await s.scalar(text("SELECT bool_and(projected) FROM scoring_outbox"))
+    assert await state.store.io.run(state.redis.zcard("{fraud:config:token}:card:hot")) == 13
+
+
+@pytest.mark.asyncio
+async def test_release_requires_durable_commits(stack):
+    from backend.app.db.session import Database
+    from backend.app.main import create_app
+
+    db = Database(stack.database_url.get_secret_value())
+    try:
+        async with db.transaction() as s:
+            await s.execute(text("ALTER DATABASE fraud SET synchronous_commit TO off"))
+        app = create_app(stack)
+        with pytest.raises(RuntimeError, match="synchronous_commit"):
+            async with app.router.lifespan_context(app):
+                pytest.fail("Release started with synchronous_commit=off")
+    finally:
+        async with db.transaction() as s:
+            await s.execute(text("ALTER DATABASE fraud RESET synchronous_commit"))
+        await db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_mark_lock_defers_relay_until_commit(live):
+    from backend.app.services.projection_batcher import MARK
+
+    client, state = live
+    await state.projection_batcher.stop_and_flush()
+    reply = await scoring.post(client, "locked")
+    await state.shadow.queue.join()
+    uid = UUID(reply.json()["transaction_id"])
+    producer = AsyncMock()
+    async with state.db.transaction() as writer:
+        assert (await writer.execute(MARK, {"ids": [uid]})).rowcount == 1
+        assert await relay_batch(state.db, producer) == 0
+        producer.send_and_wait.assert_not_awaited()
+        assert (
+            await writer.execute(text("SELECT projected,published,lease_token,lease_until FROM scoring_outbox"))
+        ).one() == (True, False, None, None)
+    assert await relay_batch(state.db, producer) == 1
+    producer.send_and_wait.assert_awaited_once()
+    assert await relay_batch(state.db, producer) == 0
+
+
+def test_disk_admission_accounting():
+    from scripts.benchmark_latency import admission_stats, disk_ok
+
+    stats = admission_stats([True, False, False, False], [200, 503, 503, 500], 0.5)
+    assert stats == {"accepted": 1, "admission_503": 2, "other_errors": 1, "success_rps": 2.0}
+    assert not disk_ok([False, True], [False, False], 10)
+    assert admission_stats([True, True], [200, 200], 1.0)["success_rps"] == 2.0
+
+
+def test_release_legacy_shape():
+    from scripts.verify_platform import check_legacy_filters
+
+    row = {"decision": "BLOCK", "_policy": {}, "_shadow": {}}
+    assert check_legacy_filters(row, {"decision": "BLOCK"}) == {"decision": "BLOCK"}
+    for k in ("_chronon_snapshot", "_traceparent", "unexpected"):
+        with pytest.raises(ValueError, match="legacy"):
+            check_legacy_filters({**row, k: None}, {"decision": "BLOCK"})

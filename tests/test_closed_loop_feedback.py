@@ -167,6 +167,7 @@ async def test_governance(live, monkeypatch):
     for i in range(64):
         assert (await scoring.post(client, f"gov-{i}", 100)).status_code == 200
     await state.shadow.queue.join()
+    await state.projection_batcher.flush()
     producer = AsyncMock()
     assert await relay_batch(state.db, producer, 100) == 64
     for call in producer.send_and_wait.call_args_list:

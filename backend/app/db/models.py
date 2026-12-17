@@ -190,6 +190,8 @@ class ScoringOutbox(QueueSnapshot, Base):
     transaction_id: Mapped[UUID] = mapped_column(ForeignKey("transactions.id"), primary_key=True)
     request_hash: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict[str, object]] = mapped_column(JSONB)
+    traceparent: Mapped[str | None] = mapped_column(String(64))
+    chronon_snapshot: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
     projected: Mapped[bool] = mapped_column(server_default=text("false"))
     lease_token: Mapped[str | None] = mapped_column(String(64))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

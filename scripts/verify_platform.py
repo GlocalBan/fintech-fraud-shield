@@ -74,13 +74,70 @@ def smoke():
     print("HTTP", trace)
 
 
-def exploration_smoke():
+def check_legacy_filters(payload, expected):
+    """Both v2.2.1 readers exclude exactly the same two private keys."""
+    replay = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow")}
+    wire = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow")}
+    if replay != expected or wire != expected:
+        raise ValueError("Unexpected legacy outbox fields")
+    return wire
+
+
+def migration_roundtrip(compose, sql):
+    def migrate(action, target, revision):
+        compose("run", "--rm", "--no-deps", "backend", "alembic", "-c", "backend/alembic.ini", action, target)
+        current = sql("SELECT version_num FROM alembic_version")
+        assert current.startswith(revision)
+        print("alembic", action, target, "exit=0", current, flush=True)
+
+    migrate("upgrade", "head", "0009_")
+    migrate("downgrade", "-2", "0007_")
+    # Seed a PR-17 shaped outbox at the expanded schema boundary on this disposable DB.
+    sql("""WITH tx AS (
+        INSERT INTO transactions(id,external_tx_id,idempotency_key,card_uid,amount,tx_timestamp)
+        VALUES(gen_random_uuid(),'migration-probe','migration-probe','migration-probe',1,now()) RETURNING id
+    ) INSERT INTO scoring_outbox(transaction_id,request_hash,payload)
+      SELECT id,repeat('a',64),'{"decision":"REVIEW","_policy":{},"_traceparent":"probe","_chronon_snapshot":{"check":1}}'::jsonb
+      FROM tx""")
+    migrate("upgrade", "head", "0009_")
+    assert (
+        sql("""SELECT traceparent,chronon_snapshot->>'check',payload='{"decision":"REVIEW","_policy":{}}'::jsonb
+                  FROM scoring_outbox""")
+        == "probe|1|t"
+    )
+    sql("""DELETE FROM scoring_outbox WHERE transaction_id IN (SELECT id FROM transactions WHERE external_tx_id='migration-probe');
+           DELETE FROM transactions WHERE external_tx_id='migration-probe'""")
+    print("0009 private columns backfill PASS", flush=True)
+
+
+def hot_card():
+    from datetime import UTC, datetime, timedelta
+    from math import ceil
+
+    start = datetime(2026, 12, 2, tzinfo=UTC)
+    durations = []
+    for i in range(110):
+        key = f"hot-{i}"
+        data = payload(key)
+        data.update(card_uid="one-hot-card", tx_timestamp=(start + timedelta(seconds=i)).isoformat())
+        tick = time.perf_counter_ns()
+        request("POST", "scoring", 200, data, {"Idempotency-Key": key})
+        if i >= 10:
+            durations.append((time.perf_counter_ns() - tick) / 1e6)
+    durations.sort()
+    print(
+        "hot-card c=1 warmup=10 n=100 loopback HTTP ms",
+        *(f"p{p}={durations[ceil(len(durations) * p / 100) - 1]:.3f}" for p in (50, 95, 99)),
+    )
+
+
+def exploration_smoke(*, disabled=False):
     """Use locked Champion weights, real velocity and a private throwaway salt."""
     import hashlib
     import hmac
 
     salt = os.environ["FRAUD_EXPLORATION_SALT"].encode("utf-8")
-    assert float(os.environ["FRAUD_EXPLORATION_RATE"]) == 0.03
+    assert float(os.environ["FRAUD_EXPLORATION_RATE"]) == (0 if disabled else 0.03)
 
     def send(data):
         body, _ = request("POST", "scoring", 200, data, {"Idempotency-Key": data["external_tx_id"]})
@@ -97,15 +154,21 @@ def exploration_smoke():
     seed = payload("velocity-seed")
     seed.update(device_id="fixture-device", card_uid="card_1500_addr_missing")
     seed["features"].update(ProductCD="C", card1=1500, addr1=None, P_emaildomain="gmail.com")
+    if disabled:
+        seed.update(external_tx_id="off-seed", device_id="off-device", card_uid="card_1500_off")
     send(seed)
     chosen = {
         **seed,
-        "external_tx_id": selected("bounded"),
+        "external_tx_id": selected("disabled" if disabled else "bounded"),
         "tx_timestamp": "2026-12-01T11:00:01Z",
         "amount": 150,
         "features": {**seed["features"], "TransactionAmt": 150},
     }
     a = send(chosen)
+    if disabled:
+        assert a["decision"] == "BLOCK" and send(chosen) == a
+        print("Kill-switch selected candidate remains BLOCK, retry identical")
+        return
     assert a["decision"] == "REVIEW" and send(chosen) == a
     rule = {
         "rule_id": "HARD_BLOCK",
@@ -116,6 +179,8 @@ def exploration_smoke():
     }
     request("PUT", "rules/HARD_BLOCK", 200, rule, {"X-Admin-Token": os.environ["FRAUD_ADMIN_TOKEN"]})
     assert send({**chosen, "external_tx_id": selected("deny")})["decision"] == "BLOCK"
+    rule["enabled"] = False
+    request("PUT", "rules/HARD_BLOCK", 200, rule, {"X-Admin-Token": os.environ["FRAUD_ADMIN_TOKEN"]})
     print("HTTP exploration review, identical JSON retry, hard block, private fields=0")
 
 
@@ -310,6 +375,7 @@ def main():
         "FRAUD_BACKEND_IMAGE": "fintech-fraud-shield/backend:local",
         "FRAUD_WORKER_IMAGE": "fintech-fraud-shield/worker:local",
         "FRAUD_UVICORN_WORKERS": "3",
+        "FRAUD_EXPLORATION_RATE": "0.03",
     }
 
     def docker(*cmd, document=None):
@@ -356,12 +422,16 @@ def main():
 
     try:
         up("postgres", "redis", "redpanda")
-        compose("run", "--rm", "--no-deps", "backend", "alembic", "-c", "backend/alembic.ini", "upgrade", "head")
+        migration_roundtrip(compose, sql)
         up("backend", "outbox-relay", "stream-consumer")
+        assert sql("SHOW synchronous_commit") == "on"
+        logs = compose("logs", "--no-log-prefix", "backend")
+        assert logs.count("postgres synchronous_commit=on") >= 3
+        print("postgres synchronous_commit=on on all three workers", flush=True)
         result = probe("smoke()")
         print(result, flush=True)
         trace = result.split()[-1]
-        assert trace == sql("SELECT payload->>'_traceparent' FROM scoring_outbox")
+        assert trace == sql("SELECT traceparent FROM scoring_outbox")
         assert trace == probe("asyncio.run(kafka())", "stream-consumer")
         for _ in range(30):
             lines = compose("logs", "--no-log-prefix", "stream-consumer").splitlines()
@@ -375,6 +445,33 @@ def main():
         print("HTTP = TX1 = Kafka = consumer", trace, flush=True)
 
         verify_replay(sql, probe)
+        legacy = sql("""SELECT jsonb_build_array(o.payload,jsonb_build_object(
+              'transaction_id',t.id,'decision',f.decision,'latency_ms',f.latency_ms,
+              'calibrated_prob',f.calibrated_prob,'model_version',f.model_version,'schema_hash',m.schema_hash))
+              FROM scoring_outbox o JOIN transactions t ON t.id=o.transaction_id
+              JOIN fraud_predictions f ON f.transaction_id=t.id JOIN model_versions m USING(model_version)""")
+        assert len(legacy.splitlines()) == 4
+        for row in legacy.splitlines():
+            check_legacy_filters(*json.loads(row))
+        print("legacy v2.2.1 filters replay/publish 4/4", flush=True)
+        print(probe("hot_card()"), flush=True)
+        assert (
+            sql("""SELECT count(*),count(*) FILTER (WHERE (o.payload->'_policy'->>'degraded_mode')::boolean)
+                     FROM transactions t JOIN scoring_outbox o ON t.id=o.transaction_id
+                     WHERE t.card_uid='one-hot-card'""")
+            == "110|0"
+        )
+        print("hot-card 110/110, degraded=0", flush=True)
+        env.update(FRAUD_EXPLORATION_RATE="0.0")
+        up("backend")
+        print(probe("exploration_smoke(disabled=True)"), flush=True)
+        switched = sql("""SELECT f.raw_decision,f.decision,f.is_explored,f.logged_propensity,
+            o.payload->'_policy'->>'rule_id' IS NULL,f.exploration_policy_version IS NULL
+            FROM transactions t JOIN fraud_predictions f ON f.transaction_id=t.id
+            JOIN scoring_outbox o ON t.id=o.transaction_id WHERE t.external_tx_id LIKE 'disabled-%'""")
+        print("FRAUD_EXPLORATION_RATE=0.0", switched, flush=True)
+        assert switched == "BLOCK|BLOCK|f|1|t|t"
+        env.update(FRAUD_EXPLORATION_RATE="0.03")
 
         # Saturate all three workers independently of the benchmark defaults.
         env.update(FRAUD_ADMISSION_MIN="33", FRAUD_ADMISSION_INITIAL="33", FRAUD_ADMISSION_MAX="33")

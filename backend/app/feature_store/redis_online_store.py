@@ -210,6 +210,7 @@ class RedisOnlineStore:
         read_only: bool = False,
         check_projection: bool = False,
         decision: str | None = None,
+        repair: bool = False,
         owner: str | None = None,
     ) -> dict:
         device = "" if device_id is None else device_id
@@ -242,6 +243,9 @@ class RedisOnlineStore:
             keys.append(PREFIX + "lease:" + card_uid)
             args.extend([""] * (16 - len(args)))
             args.append(owner)
+        if repair:
+            args.extend([""] * (17 - len(args)))
+            args.append(1)
         result = await self._script(keys=keys, args=args)
         if len(result) == 1:
             return {"_busy": True}
@@ -262,6 +266,7 @@ class RedisOnlineStore:
                 else {}
             ),
             **fields,
+            **({"_repaired": bool(result[16])} if repair else {}),
             "card_amt_sum_24h": fields["card_amount_sum_24h"],
             "card_amt_mean_7d": float(result[11]),
             "card_amt_zscore_7d": float(result[12]),

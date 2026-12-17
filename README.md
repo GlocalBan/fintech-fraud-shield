@@ -13,7 +13,7 @@
 | Active v1.2.0 | **$242,039.77** | Loss mô phỏng trên 88,581 giao dịch IEEE-CIS, projection `16 -> 12` |
 | Hồi quy v2.2.1 | **172/172 PASS** | 0 failed, 0 skipped, 0 warnings |
 
-Nhánh PR-16 đang thử nghiệm hệ thống v3.0. p95 REVIEW cao nhất trên host đạt 26,511 ms. Mục tiêu 313 RPS vẫn mở. Xem [báo cáo thực đo](docs/03-performance/latency-benchmark-report.md).
+PR-18 đang kiểm chứng v3.0.0 trên nhánh `feat/v3-systems-platform`. Ba lượt Disk-WAL ghi nhận 56/450 phản hồi `503` ở c=50 và RPS thành công giảm 8,87% ở c=25 so với PR-16. Mục tiêu 313 RPS vẫn mở. Xem [báo cáo thực đo](docs/03-performance/latency-benchmark-report.md).
 
 Bản vá v2.2.1 bổ sung xác thực Rules. [Manifest](backend/app/ml/release.json) giữ DualONNX v1.2.0 làm Champion và TriONNX v2.2.0 làm Shadow.
 
@@ -91,13 +91,14 @@ Policy chọn hành động theo Expected Loss. Bảng dùng nhãn đã quan sá
 | v2.1.0 | 55.833 | 122.849 | 264.136 | 226.466 |
 | v2.2.0 · mốc tham chiếu v2.2.1 | 57.790 | 219.302 | 267.336 | 257.496 |
 | PR-16 (trung vị 3 lượt) | 75.256 | 216.321 | 284.828 | 281.782 |
+| PR-18 (trung vị RPS HTTP 200, 3 lượt) | — | — | 259.550 | 291.022 |
 
 [Disk-WAL](docs/03-performance/latency-benchmark-report.md) đo RPS với PostgreSQL trên volume, `fsync=on` và `synchronous_commit=on`. v1.2.0 chạm trần 40/40 tại c=50. v2.1.0 phục vụ bundle đánh giá v2.0.0. v2.2.0 dùng đúng cặp Active/Shadow, đỉnh 52/72 kết nối.
 
 - **ACID.** [20 request cùng `Idempotency-Key`](tests/test_scoring_acid_and_locks.py) tạo một giao dịch, một dự đoán, một case và một outbox. Redis tăng một lần, 19 `SAVEPOINT`, 0 deadlock. Khi 20 request cùng cập nhật một case, một request thành công và 19 request nhận `409`. [24/24 thẻ](tests/test_hot_path.py) chung email và thiết bị hoàn tất khi thẻ đầu còn giữ khóa.
-- **Vận hành.** PR-16 giảm cache hit từ 3 xuống 2 SQL, 2 EVALSHA, 1 advisory lock theo thẻ. Cả 680 outbox đều có projection và Shadow. `GET /metrics` khớp 680 mẫu Disk-WAL và 990 mẫu HTTP tuần tự. Trong drill v2.2.0 khi Redis dừng, 4/4 giao dịch thử trả `200 REVIEW` ở chế độ degraded, 0 HTTP 500.
+- **Projection.** TX1 ghi outbox cùng giao dịch. Mỗi request sửa tối đa 5 projection tồn trên thẻ. Batcher thử lại sau 25 và 75 ms. Tác vụ nền quét các hàng chưa chiếu quá 5 giây, kể cả khi thẻ không phát sinh giao dịch mới. Theo dõi `fraud_projection_pending_age_seconds` và trạng thái degraded khi replay.
 - **Cross-Family Cold Audit.** PR-15 đóng P0 trên Rules. [`_require_admin_token`](backend/app/api/routes.py) dùng `secrets.compare_digest` cho `GET /v1/rules`, `PUT /v1/rules/{rule_id}` và hai POST `/v1/models/{version}/promote`, `/v1/models/{version}/rollback`. Thiếu `X-Admin-Token` trả `401`. Header rỗng, sai hoặc lặp trả `403`. [Test xác thực](tests/test_serving.py) cũng kiểm tra local mode.
-- **Đóng gói.** Backend v2.2.1 **382,362,299 bytes**, UID 10001, `read_only: true`, 0 bind-mount. Kiểm tra v2.2.0 ghi nhận 0 dependency bị cấm. PR-15 giữ nguyên nhóm serving, Dockerfile và lockfile.
+- **Đóng gói.** Bản build Compose cuối của PR-18 có Backend **382.411.208 byte** và Worker **119.535.588 byte**, UID 10001, `read_only: true`, 0 bind-mount. Đối chiếu đủ 32 distribution của Backend và 10 của Worker, không tìm thấy module bị cấm.
 
 ## 7. Khởi chạy và tái lập
 
@@ -119,7 +120,7 @@ uv run --locked --all-groups pytest -v tests/ --tb=short
 <details>
 <summary>Khởi động và dừng Release Compose</summary>
 
-Nạp `FRAUD_POSTGRES_PASSWORD`, `FRAUD_DATABASE_URL`, `FRAUD_ADMIN_TOKEN` và `FRAUD_EXPLORATION_SALT` từ nguồn secret trong hồ sơ người dùng. Dùng salt ngẫu nhiên riêng ít nhất 16 ký tự, không có khoảng trắng, giống nhau trên mọi worker. Áp dụng migration `0008` trước khi khởi động backend mới. URL dùng driver `postgresql+asyncpg`, host `postgres:5432`, user và database `fraud`. Token ngẫu nhiên có ít nhất 16 ký tự ASCII in được, không có khoảng trắng. Giữ secret ngoài Git và log.
+Nạp `FRAUD_POSTGRES_PASSWORD`, `FRAUD_DATABASE_URL`, `FRAUD_ADMIN_TOKEN` và `FRAUD_EXPLORATION_SALT` từ nguồn secret trong hồ sơ người dùng. Dùng salt ngẫu nhiên riêng ít nhất 16 ký tự, không có khoảng trắng, giống nhau trên mọi worker. Áp dụng đến migration `0009` trước khi khởi động backend và relay mới. Mỗi worker kiểm tra `SHOW synchronous_commit` lúc khởi động. Release từ chối chạy nếu giá trị là `off`. URL dùng driver `postgresql+asyncpg`, host `postgres:5432`, user và database `fraud`. Token ngẫu nhiên có ít nhất 16 ký tự ASCII in được, không có khoảng trắng. Giữ secret ngoài Git và log.
 
 ```powershell
 docker build -f infra/Dockerfile.backend -t fintech-fraud-shield/backend:local .
@@ -201,7 +202,7 @@ uv run --locked --all-groups python -W error -m ml.src.drift_monitor --v22
 uv run --locked --all-groups python -m ml.src.drift_monitor
 ```
 
-**Đánh giá một cặp Shadow**
+**Đánh giá một cặp Shadow bằng mSPRT**
 
 Chạy trong môi trường ML có quyền đọc PostgreSQL qua `FRAUD_DATABASE_URL`. Chọn trước một cặp version từ `GET /v1/models` và cố định cấu hình kiểm định. Ví dụ sau lấy mốc UTC lúc chạy.
 
@@ -211,6 +212,8 @@ $challenger = Read-Host "Version Challenger"
 $cutoff = [DateTimeOffset]::UtcNow.ToString("o")
 uv run --locked --all-groups python -m ml.src.shadow_msprt --champion $champion --challenger $challenger --reference-time $cutoff
 ```
+
+Từ PR-18, [mSPRT](ml/src/shadow_msprt.py) lấy `fraud_predictions.raw_decision` của Champion trước exploration. Với 2.000 cặp cùng chọn BLOCK, kể cả 60 giao dịch chuyển sang REVIEW, test cho `mean_savings = 0.0` và `KEEP_CHAMPION`.
 
 Lệnh in JSON gồm `n`, `mean_savings`, `log_lambda`, `p_value`, `lower_bound` và `verdict`. Cần giữ nguyên các cặp và nhãn đã tính ở lần xem trước. Trong job huấn luyện bất đồng bộ, gọi `await load_dataset(db, reference_time, mode="inverse_maturity_weighted")` từ `ml.src.label_maturity` với mốc có múi giờ. Mặc định hàm dùng `strict_cohort`.
 
@@ -245,12 +248,14 @@ Bộ test v2.1 cần có bằng chứng Validation đã khóa trong `ml/data/pro
 | --- | --- |
 | [OpenAPI v1.1.0](contracts/openapi.yaml) và [Settings](backend/app/core/config.py) | Cả bốn thao tác quản trị yêu cầu token mặc định. Release bắt buộc xác thực. |
 | Lua CAS lưu `config_epoch` với `EX 30` | Chạy migration 0007 trước khi đổi worker. PostgreSQL kiểm tra epoch trong lượt đọc lịch sử. |
-| TX1 và [batcher](backend/app/services/projection_batcher.py) | Dấu `projected` có thể trễ. Theo dõi độ sâu hàng đợi và số lượt bỏ qua. Client retry với cùng khóa khi nhận 503. |
+| TX1 và [batcher](backend/app/services/projection_batcher.py) | Dấu `projected` có thể trễ. Theo dõi độ sâu hàng đợi và số lượt bỏ qua. Khi nhận 503, chờ theo `Retry-After` rồi thử lại với cùng khóa. Giới hạn admission có thể giảm tới 16 request đồng thời trên mỗi worker. |
 | [Worker](infra/Dockerfile.worker) dùng nhóm `worker` | Mặc định mỗi relay xả tối đa 500 event/s. Consumer ghi `trace_id` sau commit. Xem [ADR-008](docs/02-architecture/adr/ADR-008-v3-single-tx-slim-worker-and-secure-defaults.md). |
 
-### PR-17 · Exploration và giám sát
+### PR-17 và PR-18 · Exploration, giám sát và rollback
 
-Local mặc định tắt exploration. Release đặt `FRAUD_EXPLORATION_RATE=0.03` cho các giao dịch tối đa 150 USD bị model chặn. HMAC chọn khoảng 3% trong nhóm đủ điều kiện để đưa sang REVIEW. Hard rule giữ nguyên. TX1 lưu propensity của hành động đã phục vụ và snapshot 16 cột. HTTP và Kafka không chứa snapshot. Bất đồng Shadow dùng quyết định trước exploration.
+Local mặc định tắt exploration. Release dùng `FRAUD_EXPLORATION_RATE=0.03` cho giao dịch tối đa 150 USD bị model chặn. HMAC chọn khoảng 3% để chuyển sang REVIEW. Hard rule luôn được giữ nguyên. Đặt `FRAUD_EXPLORATION_RATE=0.0` và tạo lại backend để tắt trên cả ba worker. Giữ nguyên salt. Bất đồng Shadow dùng quyết định trước exploration.
+
+TX1 lưu propensity của hành động đã phục vụ. [Migration 0009](backend/alembic/versions/0009_outbox_isolated_columns.py) tách `traceparent` và `chronon_snapshot` thành hai cột riêng của `scoring_outbox`. Payload chỉ có trường công khai và hai khóa nội bộ cũ `_policy`, `_shadow`. Bộ lọc v2.2.1 loại được cả hai. Snapshot 16 cột không đi vào HTTP hoặc Kafka. Trace đi qua header.
 
 [ADR-009](docs/02-architecture/adr/ADR-009-v3-bounded-exploration-7proxy-drift-and-chronon-parity.md) mô tả cách vận hành, kết quả benchmark và giới hạn của DR, CUPED, GST. [Scorecard](docs/04-ml-reports/ml-test-score-v3.md) phân biệt kiểm tra tự động với bằng chứng production còn thiếu. Smoke cần hai image local và môi trường có nhóm ML để replay DuckDB. Audit so sánh cần tag local `v2.2.1`.
 

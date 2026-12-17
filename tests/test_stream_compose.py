@@ -34,7 +34,9 @@ def test_worker_image():
     docker(
         *args,
         "-c",
-        "import aiokafka, os, importlib.metadata as m; assert os.getuid()==10001; "
+        "import aiokafka, os, importlib.metadata as m, importlib.util as u; assert os.getuid()==10001; "
+        "assert all(u.find_spec(name) is None for name in "
+        "'evidently pandas scipy fastapi uvicorn onnxruntime numpy'.split()); "
         "assert {d.name.lower().replace('_','-') for d in m.distributions()} == "
         "set('aiokafka annotated-types asyncpg greenlet pydantic pydantic-core pyyaml sqlalchemy "
         "typing-extensions typing-inspection'.split())",

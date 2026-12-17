@@ -128,7 +128,7 @@ async def test_tx1_and_disagreement(live, monkeypatch):
             await session.execute(
                 text("""
             SELECT t.external_tx_id,f.raw_decision,f.decision,f.is_explored,f.logged_propensity,c.case_source,
-                f.exploration_policy_version,o.payload->'_chronon_snapshot',f.feature_vector
+                f.exploration_policy_version,o.chronon_snapshot,f.feature_vector
             FROM transactions t JOIN fraud_predictions f ON f.transaction_id=t.id
             JOIN scoring_outbox o ON o.transaction_id=t.id LEFT JOIN review_cases c ON c.transaction_id=t.id
         """)
@@ -144,6 +144,7 @@ async def test_tx1_and_disagreement(live, monkeypatch):
             assert version == "exp-v1-block-to-review"
         assert snap["schema_hash"] == SCHEMA_HASH and snap["features_16"] == vector
         assert len(vector) == 16 and len(json.dumps(snap).encode()) < 1024
+    await state.projection_batcher.flush()
     producer = AsyncMock()
     assert await relay_batch(state.db, producer) == 3
     for call in producer.send_and_wait.await_args_list:
@@ -166,7 +167,9 @@ async def test_kafka_strips_private_keys(monkeypatch):
         "_policy": {},
         "_shadow": {},
     }
-    monkeypatch.setattr(relay, "claim", AsyncMock(return_value=("lease", [(uuid4(), "card", data, 0, 4)])))
+    monkeypatch.setattr(
+        relay, "claim", AsyncMock(return_value=("lease", [(uuid4(), "card", data, 0, 4, data["_traceparent"])]))
+    )
     monkeypatch.setattr(relay, "finish", AsyncMock(return_value=1))
     producer = AsyncMock()
     assert await relay_batch(None, producer) == 1
@@ -285,6 +288,13 @@ def test_composite_conditional_drift_and_freshness():
     assert not concept["operational_proxies"]["policy_shift"]
     assert concept["upstream_contract_and_blindspot_audit"]["pure_concept_drift_blindspot_mitigated"]
     assert len(concept["epistemic_uncertainty_and_coverage"]["slices"]) == 4
+    slices = concept["epistemic_uncertainty_and_coverage"]["slices"]
+    assert {k: v["calibration_residual"] for k, v in slices.items()} == pytest.approx(
+        {"<50": 0.9, "[50,100)": 0.9, "[100,500)": -0.1, ">=500": -0.1}
+    )
+    assert {k: v["coverage_residual"] for k, v in slices.items()} == pytest.approx(
+        {"<50": 0.85, "[50,100)": 0.85, "[100,500)": -0.05, ">=500": -0.05}
+    )
     change = x.copy()
     change[:, 5] = 20
     shifted = evaluate(
@@ -362,3 +372,118 @@ def test_audit_evidence_and_floor():
     stripped = audit(exclude={"ml/src/chronon_consistency.py"})
     assert stripped["section_score"]["Monitoring"] < report["section_score"]["Monitoring"]
     assert any(row["score"] == 0 for row in report["tests"] if row["id"] == "Model 2")
+
+
+def test_unsupported_target():
+    from ml.src.counterfactual_ope import doubly_robust_expected_loss as estimate
+
+    with pytest.raises(ValueError, match="^Target action lacks overlap support$"):
+        estimate([4, 0], ["REVIEW", "BLOCK"], ["APPROVE", "BLOCK"], [0.03, 0.97], [4, 0], [2, 0])
+    with pytest.raises(ValueError, match="^Target action lacks overlap support$"):
+        estimate([4, 0], ["REVIEW", "BLOCK"], ["BLOCK", "REVIEW"], [0.03, 1], [4, 0], [2, 0])
+
+
+def test_rate_kill_switch(monkeypatch):
+    from backend.app.services.exploration import evaluate_exploration
+    from scripts.verify_compose import RELEASE, compose
+
+    monkeypatch.setenv("FRAUD_EXPLORATION_RATE", "0.0")
+    env = json.loads(compose(RELEASE, ["--format", "json"]))["services"]["backend"]["environment"]
+    cfg = Settings(exploration_rate=float(env["FRAUD_EXPLORATION_RATE"]), exploration_salt=SALT)
+    assert cfg.exploration_rate == 0.0
+    assert all(
+        evaluate_exploration(f"bounded-{i}", 150, "BLOCK", "model", cfg) == ("BLOCK", False, 1.0) for i in range(5000)
+    )
+
+
+@pytest.mark.asyncio
+async def test_legacy_outbox_filters(live):
+    client, state = live
+    first = await scoring.post(client, "legacy")
+    assert first.status_code == 200
+    await state.shadow.queue.join()
+    async with state.db.session() as s:
+        payload, trace, snapshot = (
+            await s.execute(text("SELECT payload,traceparent,chronon_snapshot FROM scoring_outbox"))
+        ).one()
+    assert trace == first.headers["traceparent"] and len(snapshot["features_16"]) == 16
+    assert set(payload) == set(first.json()) | {"_policy", "_shadow"}
+    # Both filters as shipped in v2.2.1, before the relay adds metadata.
+    replay = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow")}
+    published = {k: v for k, v in payload.items() if k not in ("_policy", "_shadow")}
+    assert replay == published == first.json()
+    # A single SKIP LOCKED claim must start after both writers have committed.
+    await state.projection_batcher.flush()
+    producer = AsyncMock()
+    assert await relay_batch(state.db, producer) == 1
+    wire = json.loads(producer.send_and_wait.await_args.kwargs["value"])
+    assert wire.pop("event_id") == first.json()["transaction_id"]
+    assert wire.pop("metadata")["queue_lambda"] >= 0
+    assert wire == published
+    assert (await scoring.post(client, "legacy")).json() == replay
+
+
+def test_auditor_inspects_slice_assertions(monkeypatch):
+    from pathlib import Path
+
+    from scripts.ml_test_score_audit import audit
+
+    raw = Path.read_text
+
+    def mutated(path, *args, **kwargs):
+        source = raw(path, *args, **kwargs)
+        if path.name == "test_policy_evaluation.py":
+            return source.replace('s["loss"] for s in report["slices"]', 's["n"] for s in report["slices"]')
+        if path.name == "test_v3_exploration_and_monitoring.py":
+            return source.replace(
+                'v["calibration_residual"] for k, v in slices.items()', 'v["n"] for k, v in slices.items()'
+            )
+        return source
+
+    monkeypatch.setattr(Path, "read_text", mutated)
+    scores = {row["id"]: row["score"] for row in audit()["tests"]}
+    assert scores["Model 6"] == scores["Monitoring 7"] == 0.5
+
+
+@pytest.mark.asyncio
+async def test_msprt_identical_raw_blocks(live):
+    from datetime import UTC, datetime, timedelta
+
+    from ml.src.shadow_msprt import evaluate_shadow
+
+    client, state = live
+    models = (await client.get("/v1/models")).json()
+    versions = {obj["state"]: obj["model_version"] for obj in models}
+    params = {"active": versions["CHAMPION"], "shadow": versions["CHALLENGER"], "schema": SCHEMA_HASH}
+    async with state.db.transaction() as session:
+        await session.execute(
+            text("""
+        WITH input AS (
+          INSERT INTO transactions(id,external_tx_id,idempotency_key,card_uid,amount,tx_timestamp)
+          SELECT gen_random_uuid(),'raw-'||i,'raw-'||i,'msprt',150,now()-interval '60 days'
+          FROM generate_series(1,2000) AS g(i) RETURNING id,tx_timestamp,external_tx_id
+        ), sample AS MATERIALIZED (
+          SELECT *,split_part(external_tx_id,'-',2)::integer <= 60 AS explored FROM input
+        ), active AS (
+          INSERT INTO fraud_predictions(transaction_id,model_version,calibrated_prob,decision,raw_decision,
+                is_explored,logged_propensity,exploration_policy_version,latency_ms)
+          SELECT id,:active,0.99,CASE WHEN explored THEN 'REVIEW' ELSE 'BLOCK' END,'BLOCK',explored,
+                 CASE WHEN explored THEN 0.03 ELSE 0.97 END,'exp-v1-block-to-review',1 FROM sample
+        ), shadow AS (
+          INSERT INTO shadow_predictions(transaction_id,model_version,calibrated_prob) SELECT id,:shadow,0.99 FROM sample
+        ), outbox AS (
+          INSERT INTO scoring_outbox(transaction_id,request_hash,payload,projected)
+          SELECT id,repeat('0',64),'{"_policy":{"policy_version":"1.1"}}'::jsonb,true FROM sample
+        )
+        INSERT INTO consumed_scoring_events(event_id,transaction_id,payload,observed_label,label_observed_at)
+        SELECT id,id,jsonb_build_object('schema_hash',CAST(:schema AS text)),true,tx_timestamp+interval '1 day' FROM sample
+        """),
+            params,
+        )
+        assert (
+            await session.scalar(text("SELECT count(*) FROM fraud_predictions WHERE is_explored AND decision='REVIEW'"))
+            == 60
+        )
+    result = await evaluate_shadow(state.db, params["active"], params["shadow"], datetime.now(UTC) + timedelta(days=1))
+    assert result.n == 2000
+    assert result.mean_savings == 0.0 and result.verdict == "KEEP_CHAMPION"

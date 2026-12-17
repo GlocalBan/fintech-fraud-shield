@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app.api.routes import ready, router
@@ -24,6 +25,10 @@ from backend.app.services.shadow_runner import ShadowRunner
 logger = logging.getLogger("fraud.serving")
 
 
+class DurabilityError(RuntimeError):
+    """An unsafe PostgreSQL session cannot enter release service."""
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     state = app.state
@@ -41,6 +46,11 @@ async def lifespan(app: FastAPI):
                     pool_size=settings.db_pool_size,
                     max_overflow=settings.db_max_overflow,
                 )
+                async with db.session() as session:
+                    durability = await session.scalar(text("SHOW synchronous_commit"))
+                logging.getLogger("fraud.http").info("postgres synchronous_commit=%s", durability)
+                if settings.require_admin_token and durability == "off":
+                    raise DurabilityError("Release requires PostgreSQL synchronous_commit, got off")
                 io = VelocityIO()
                 redis = state.redis = Redis.from_url(
                     settings.redis_url.get_secret_value(),
@@ -70,9 +80,11 @@ async def lifespan(app: FastAPI):
                 shadow = state.shadow = ShadowRunner(
                     db.sessions, state.registry, state.shadow_errors, state.scoring_metrics
                 )
-                batcher = state.projection_batcher = AsyncProjectionBatcher(db, state.scoring_metrics)
+                batcher = state.projection_batcher = AsyncProjectionBatcher(db, state.scoring_metrics, state.store)
                 batcher.start()
                 state.error = None
+        except DurabilityError:
+            raise
         except SchemaMismatch:
             state.error = "SCHEMA_HASH_MISMATCH"
         except Exception as exc:  # noqa: BLE001 - keep readiness available for any model loader failure

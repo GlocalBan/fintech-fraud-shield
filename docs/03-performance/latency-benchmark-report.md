@@ -1,5 +1,47 @@
 # Serving performance and release verification
 
+## v3.0.0 release hardening · PR-18 · WAVE_17
+
+**The release benchmark failed the zero-error gate in all three runs.** Admission returned 56 HTTP 503 responses in 450 timed attempts at c=50 (12.44%). At c=25 all 450 requests succeeded, with median goodput 8.87% below PR-16. The 313 successful RPS target and the throughput non-regression gate remain open.
+
+### Disk-WAL on the default release configuration
+
+Each invocation of `python scripts/benchmark_latency.py --mode container-disk-load --concurrency 25,50` created a fresh database and client. Each level used 20 warmups then 150 timed attempts. All 120 warmups succeeded. PostgreSQL used a named volume with ext2/ext3 WAL, `fsync=on` and `synchronous_commit=on`. Three workers each had a 12 + 12 pool with admission limits of 16 / 32 / 64 (minimum / initial / maximum). PR-16 ran c=1 and c=10 first, so its admission and pool history differed.
+
+| c | Run | HTTP 200 | HTTP 503 | Total RPS | 200 RPS | All p95 (ms) | 200 p95 (ms) | Peak DB / 72 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 25 | 1 | 150 | 0 | 252.887 | 252.887 | 114.865 | 114.865 | 29 |
+| 25 | 2 | 150 | 0 | 284.571 | 284.571 | 108.929 | 108.929 | 29 |
+| 25 | 3 | 150 | 0 | 259.550 | 259.550 | 112.438 | 112.438 | 30 |
+| 50 | 1 | 115 | 35 | 356.061 | 272.980 | 211.503 | 213.925 | 44 |
+| 50 | 2 | 136 | 14 | 320.980 | 291.022 | 214.820 | 216.016 | 51 |
+| 50 | 3 | 143 | 7 | 329.847 | 314.454 | 202.939 | 203.670 | 50 |
+
+| c | PR-16 RPS | Median total RPS | Median 200 RPS | Δ 200 RPS | PR-16 p95 (ms) | Median all p95 (ms) | Median 200 p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 25 | 284.828 | 259.550 | 259.550 | −8.87% | 106.305 | 112.438 | 112.438 |
+| 50 | 281.782 | 329.847 | 291.022 | +3.28% | 229.104 | 211.503 | 213.925 |
+
+Total RPS includes rejections. Goodput divides successful responses by the same wall time. Each median uses three per-run statistics. A 503 counts as admission shedding only with `Retry-After: 1`. All three commands returned exit 1. Including warmups, the runs persisted 305, 326 and 333 transactions. Every accepted request had a projection and a Shadow prediction. Counters across three workers matched. There were zero duplicate IDs or keys, degraded scores or other errors. These short bursts cannot isolate the cost of Chronon storage from changes in admission or projection.
+
+A separate `--profile` run measured 150 and 135 successful requests at c=25 and c=50. Each had `write_scopes=1` and `tx2_ms=0.000`. The 15 admission rejections at c=50 caused exit 1 and contributed no phase timings. All 325 accepted transactions including warmups had projection and Shadow rows. This diagnostic run is excluded from the medians.
+
+### Sequential latency and release checks
+
+Host ASGI used `python scripts/benchmark_latency.py --mode asgi`, with 10 warmups followed by 100 timed requests per action per run. The maximum REVIEW p95 was **27.284 ms** against a 32 ms goal.
+
+| Action | PR-16 maximum p95 (ms) | PR-18 p95 runs 1 / 2 / 3 (ms) |
+| --- | ---: | --- |
+| APPROVE | 19.812 | 23.849 / 25.265 / 24.608 |
+| REVIEW | 26.511 | 27.073 / 26.763 / 27.284 |
+| BLOCK | 27.150 | 25.858 / 28.565 / 28.273 |
+
+The [release probe](../../scripts/verify_platform.py) used a disposable tmpfs stack. One card received 110 sequential loopback requests, all 200 with zero degradation. After 10 warmups p50 / p95 / p99 were 15.575 / 19.116 / 21.969 ms. The backlog test separately verifies the five inline repairs and seven background repairs.
+
+For the overload drill alone, 33 slots per worker held 99 uploads. The 100 measured rejections all returned 503 with `Retry-After: 1`. Time to headers on preconnected sockets was 0.445 ms p50, 0.848 ms p95 and 1.038 ms max. The counter included 125 setup rejections for 225 total. All held uploads finished with 200.
+
+The benchmark images measured 382,411,218 bytes for backend and 119,535,598 bytes for worker. After pytest rebuilt the worker, the final Compose build measured 382,411,208 and 119,535,588 bytes respectively. Its filesystem layers matched those present immediately before the rebuild. Distribution checks matched 32 backend and 10 worker packages, with zero forbidden modules. Both run under UID 10001 with read-only root filesystems and no bind mounts. Alembic reached 0009, rolled back to 0007 and upgraded to 0009 with legacy backfill. All three workers logged synchronous commit on. Four control-plane operations returned 401 / 403 / 200. The held Challenger returned 409. The HTTP trace matched the TX1 column, Kafka header and consumer log. Both legacy filters preserved the public fields on four rows. Chronon replay matched all 16 columns with zero maximum absolute difference. The [exploration drill](../02-architecture/adr/ADR-009-v3-bounded-exploration-7proxy-drift-and-chronon-parity.md) covered the 3% cohort, hard rules and the zero-rate switch.
+
 ## v3.0-systems · PR-16 · WAVE_14
 
 ### Disk-WAL throughput

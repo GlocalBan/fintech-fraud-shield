@@ -17,6 +17,12 @@ class ScoringMetrics:
         )
         self.rows = Counter("fraud_projection_batcher_rows_total", "Rows marked projected", registry=registry)
         self.dropped = Counter("fraud_projection_batcher_dropped_total", "Deferred markers", registry=registry)
+        self.pending_age = Gauge(
+            "fraud_projection_pending_age_seconds",
+            "Age of oldest unprojected outbox record at last sweep",
+            multiprocess_mode="livemax",
+            registry=registry,
+        )
         self.depth = Gauge(
             "fraud_projection_batcher_queue_depth", "Queued markers", multiprocess_mode="livesum", registry=registry
         )

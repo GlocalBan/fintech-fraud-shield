@@ -41,6 +41,22 @@ def test(path, name, marker):
 
 # Alternatives are ordered by strength. A zero identifies the nearest
 # available control and the missing requirement, never evidence of success.
+SLICE_CHECKS = {
+    "loss_by_slice": [
+        'assert [s["loss"] for s in report["slices"]] == pytest.approx([2, 5, 24, 25])',
+        'assert report["slices"][2]["bias"] == pytest.approx(0.1)',
+    ],
+    "residual_by_slice": [
+        'slices = concept["epistemic_uncertainty_and_coverage"]["slices"]',
+        (
+            'assert {k: v["calibration_residual"] for k, v in slices.items()} == pytest.approx('
+            '{"<50": 0.9, "[50,100)": 0.9, "[100,500)": -0.1, ">=500": -0.1})'
+        ),
+        'assert concept["operational_proxies"]["exploration_shift"]',
+    ],
+}
+
+
 def criteria():
     parity = test(PARITY, "live_redis_parity", "max_abs_diff")
     promotion = test(POLICY, "promotion_fails_closed", "HOLD_MODEL_PROMOTION")
@@ -181,9 +197,14 @@ def criteria():
                     (
                         1,
                         "Kiểm tra bias và loss theo lát số tiền.",
-                        test(POLICY, "slice_boundaries_and_realized_loss", "bias"),
+                        test(POLICY, "slice_boundaries_and_realized_loss", "loss_by_slice"),
                         test(POLICY, "selection_is_temporal_and_validation_only", "slices"),
-                    )
+                    ),
+                    (
+                        0.5,
+                        "Có kiểm tra lát nhưng thiếu đối chiếu loss từng lát.",
+                        test(POLICY, "slice_boundaries_and_realized_loss", "slices"),
+                    ),
                 ],
             ),
             (
@@ -344,6 +365,7 @@ def criteria():
                         "Kiểm tra cảnh báo concept drift bằng nhãn sớm và residual trên fixture.",
                         calibration,
                         composite,
+                        test(NEW, "composite_conditional_drift_and_freshness", "residual_by_slice"),
                         check(DRIFT, "_operational", "evaluate_composite_7proxy_drift"),
                     ),
                     (0.5, "Cảnh báo calibration offline, thiếu nhãn kiểm toán sớm.", calibration),
@@ -396,6 +418,10 @@ def audit(revision=None, *, exclude=()):
             )
             if not func:
                 return False
+            if marker in SLICE_CHECKS:
+                # Require the specific operands and expected values in top-level assertions.
+                statements = {ast.dump(node) for node in func.body}
+                return all(ast.dump(ast.parse(expr).body[0]) in statements for expr in SLICE_CHECKS[marker])
             body = ast.unparse(func)
             if symbol.startswith("test_") and not ("assert " in body or "pytest.raises(" in body):
                 return False
@@ -426,7 +452,7 @@ def audit(revision=None, *, exclude=()):
             total += points
         scores[section] = total
     return {
-        "revision": revision or "PR-17",
+        "revision": revision or "PR-18",
         "tests": rows,
         "section_score": scores,
         "overall_score": min(scores.values()),
@@ -481,6 +507,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     old, new = audit(BASELINE), audit()
     if args.json:
-        print(json.dumps({BASELINE: old, "PR-17": new}, ensure_ascii=False, indent=2, allow_nan=False))
+        print(json.dumps({BASELINE: old, "PR-18": new}, ensure_ascii=False, indent=2, allow_nan=False))
     else:
         print(render(new, old), end="")
