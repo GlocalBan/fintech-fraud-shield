@@ -1,269 +1,359 @@
 # Fintech Fraud Shield
 
-## 1. Mục tiêu và trạng thái phát hành
+## 1. Kết luận và chỉ số của bản phát hành
 
-**v2.2.1 · PR-15 · GO_FINAL_LOCK · 0 P0** · **`HOLD_MODEL_PROMOTION`**
+Fintech Fraud Shield chấm điểm rủi ro gian lận trong lúc xử lý giao dịch thanh toán.
+Với mỗi giao dịch, hệ thống chọn duyệt, chuyển sang kiểm tra thủ công hoặc chặn dựa trên xác suất gian lận và số tiền có thể mất.
+Quyết định phải nhất quán khi khách hàng gửi lại yêu cầu, kể cả khi nhiều tiến trình cùng xử lý một thẻ.
 
-`POST /v1/scoring` chọn giữa `APPROVE`, `REVIEW` và `BLOCK` theo tổn thất kỳ vọng bằng USD. Cùng một xác suất gian lận, giao dịch lớn có thể cần kiểm tra dù giao dịch nhỏ được duyệt. [Policy v1.1](contracts/decision-policy.json) tính cả rủi ro bỏ sót khi review và chi phí chặn nhầm khách hàng.
+**Bản phát hành `v3.0.0` trên `main` (commit `4e8cb3b`) giữ nguyên Champion `v1.2.0`.**
+Ứng viên `v2.2.0` đạt cả bảy kiểm tra thành phần nhưng làm tăng tổn thất mô phỏng.
+Bản phát hành được chấp thuận với [ngoại lệ về hiệu năng](CHANGELOG.md) vì hệ thống từ chối một phần yêu cầu khi tải cao và goodput giảm ở mức tải thấp hơn.
 
-| Chỉ số | Kết quả | Phạm vi |
+| Hạng mục | Kết quả đã ghi nhận | Tầng bằng chứng |
 | --- | --- | --- |
-| Disk-WAL | **267.3 / 257.5 RPS** | 25 / 50 client, v2.2.0 |
-| Độ trễ tuần tự | **17.26 ms** | p95 cao nhất trong container 3 worker, v2.2.0 |
-| Active v1.2.0 | **$242,039.77** | Loss mô phỏng trên 88,581 giao dịch IEEE-CIS, projection `16 -> 12` |
-| Hồi quy v2.2.1 | **172/172 PASS** | 0 failed, 0 skipped, 0 warnings |
+| [Mô hình phục vụ](backend/app/ml/release.json) | Champion `v1.2.0`, Shadow `v2.2.0`, `HOLD_MODEL_PROMOTION` | `L2_TEST_PROOF` |
+| Độ trễ `REVIEW` trên máy chạy ASGI | p95 cao nhất 27,284 ms, mục tiêu dưới 32 ms | `L1_RUNTIME` |
+| Image của worker xử lý sự kiện | 119.535.588 byte, xấp xỉ 119,5 MB | `L1_RUNTIME` |
+| Disk-WAL tại `c=50` | Trung vị 291,022 yêu cầu HTTP 200 mỗi giây, 56/450 yêu cầu nhận HTTP 503 | `L1_RUNTIME` |
+| [Kiểm thử hồi quy](CHANGELOG.md) | 207/207 đạt, 0 cảnh báo | `L2_TEST_PROOF` |
+| [Google ML Test Score](docs/04-ml-reports/ml-test-score-v3.md) | Automated Readiness 3,0/7,0 | `L2_TEST_PROOF` |
+| Phạm vi kiểm toán WAVE_16 | Đã xử lý 11/11 phát hiện, còn 0 P0, 0 P1 và 0 P2 | `L2_TEST_PROOF` |
 
-PR-18 đang kiểm chứng v3.0.0 trên nhánh `feat/v3-systems-platform`. Ba lượt Disk-WAL ghi nhận 56/450 phản hồi `503` ở c=50 và RPS thành công giảm 8,87% ở c=25 so với PR-16. Mục tiêu 313 RPS vẫn mở. Xem [báo cáo thực đo](docs/03-performance/latency-benchmark-report.md).
+**Cách đọc bằng chứng.** `L1_RUNTIME` là kết quả [đo trực tiếp trên môi trường kiểm thử](docs/03-performance/latency-benchmark-report.md).
+`L2_TEST_PROOF` là bằng chứng từ kiểm thử, đối chiếu mã và hồ sơ đánh giá đã lưu.
+`NOT_VERIFIED` đánh dấu những kết luận còn thiếu quan sát thực tế, đặc biệt là hiệu quả tài chính sau khi có nhãn chargeback.
 
-Bản vá v2.2.1 bổ sung xác thực Rules. [Manifest](backend/app/ml/release.json) giữ DualONNX v1.2.0 làm Champion và TriONNX v2.2.0 làm Shadow.
+## 2. Bài toán ra quyết định theo chi phí
 
-## 2. Kiến trúc và luồng quyết định
+ROC-AUC đo khả năng xếp hạng rủi ro trên nhiều ngưỡng.
+Chỉ số này không cho biết nên chặn giao dịch nào khi số tiền, chi phí kiểm tra và thiệt hại do chặn nhầm khác nhau.
+Hai giao dịch có cùng xác suất gian lận vẫn có thể dẫn tới hai quyết định khác nhau.
+
+### Ma trận tổn thất
+
+[Chính sách v1.1](contracts/decision-policy.json) dùng USD làm đơn vị.
+Gọi `A` là số tiền giao dịch, `p` là xác suất gian lận sau calibration và `λ` là phụ phí hàng đợi cho một lượt kiểm tra.
+Bảng dưới đây biểu diễn [hàm chi phí dùng chung](shared/decision_policy.py) cho ba hành động.
+
+| Hành động | Giao dịch hợp lệ | Giao dịch gian lận | Tổn thất kỳ vọng |
+| --- | ---: | ---: | --- |
+| `APPROVE` | 0 | `A` | `p × A` |
+| `REVIEW` | `5 + λ` | `4 + λ + 0,2 × A` | `4 + λ + (1 − p) + 0,2 × p × A` |
+| `BLOCK` | 25 | 0 | `25 × (1 − p)` |
+
+Mỗi lượt kiểm tra tốn 4 USD. Khách hàng hợp lệ chịu thêm chi phí quy đổi 1 USD.
+Chính sách giả định kiểm tra thủ công vẫn bỏ sót 20% gian lận.
+Chặn nhầm một giao dịch hợp lệ có chi phí quy đổi 25 USD.
+Đây là các giả định của chính sách. Việc đối chiếu chúng với chi phí thực tế cần dữ liệu vận hành.
+
+### Thứ tự ra quyết định
+
+1. Với xác suất đã hiệu chỉnh, tính tổn thất kỳ vọng cho từng hành động và chọn giá trị nhỏ nhất.
+2. Khi bằng nhau, ưu tiên `BLOCK`, sau đó `REVIEW` và cuối cùng `APPROVE`.
+3. [Bộ quy tắc](backend/app/services/rule_engine.py) xét các quy tắc đang bật theo `priority` rồi `rule_id` tăng dần. Quy tắc khớp đầu tiên có quyền ghi đè quyết định của mô hình.
+4. Chỉ quyết định chặn do mô hình đưa ra mới có thể chuyển sang kiểm tra thủ công theo cơ chế exploration. [Trường hợp `RULE_BLOCK`](tests/test_v3_exploration_and_monitoring.py) luôn giữ quyết định chặn.
+
+## 3. Dữ liệu, kiểm định theo thời gian và phòng ngừa rò rỉ
+
+### Phân chia dữ liệu
+
+[Báo cáo dữ liệu](docs/04-ml-reports/eda-temporal-audit.md) ghi nhận 590.540 giao dịch IEEE-CIS trước khi loại vùng giáp ranh, trong đó 20.663 giao dịch gian lận.
+IEEE-CIS là tập đánh giá chính. ULB được dùng riêng để kiểm tra độ bền của phương pháp.
+
+| Tập IEEE-CIS | Số giao dịch sau khi phân chia | Vai trò |
+| --- | ---: | --- |
+| Huấn luyện | 403.214 | Ước lượng tham số mô hình |
+| Validation | 80.760 | Lựa chọn cấu hình và hiệu chỉnh xác suất |
+| Holdout | 88.581 | Đánh giá lựa chọn đã khóa theo thứ tự thời gian |
+
+[Quy trình phân chia](docs/04-ml-reports/imbalance-ablation-study.md) giữ các giao dịch cùng thời điểm trong cùng tập.
+Trước mỗi ranh giới, quy trình loại phần cuối của tập trước để tạo khoảng cách 72 giờ trên IEEE-CIS.
+Khi lựa chọn ứng viên `v2.2.0`, mỗi fold mở rộng chỉ dùng dữ liệu quá khứ để huấn luyện và calibration trước khi đánh giá ở giai đoạn kế tiếp.
+
+Quy trình khóa lựa chọn trên Validation bằng SHA-256 trước lượt chấm holdout của phiên bản.
+Các phân tích sau đó dùng dự đoán đã lưu. Nhiều phiên bản từng xem cùng holdout, nên việc lựa chọn thí nghiệm về sau vẫn có thể chịu ảnh hưởng của kết quả cũ.
+Cần một nhóm giao dịch mới có nhãn trưởng thành để xác nhận khả năng khái quát.
+
+### Hợp đồng 16 đặc trưng tại thời điểm giao dịch
+
+[Hợp đồng v2.0](contracts/feature-contract.json) cố định thứ tự 16 cột và `schema_hash`.
+Năm trường đầu mô tả giao dịch hiện tại. Các trường còn lại mô tả lịch sử thẻ, thiết bị và quan hệ giữa các thực thể.
+
+- Với giao dịch tại thời điểm UTC `t`, cửa sổ `[t-W, t)` lấy cả sự kiện tại `t-W` và loại toàn bộ sự kiện trùng `t`.
+- Lịch sử rỗng hoặc thiếu khóa thực thể cho giá trị 0. Tổng tiền được cộng theo cent trước khi đổi sang USD.
+- `card_uid` của IEEE-CIS kết hợp `card1` và `addr1`. Khóa email nhóm theo tên miền và vùng địa chỉ, nên nhiều người có thể dùng chung khóa.
+- [Kiểm thử rò rỉ thời gian](tests/test_temporal_leakage.py) thay đổi giao dịch tương lai và thêm giao dịch cùng thời điểm để xác nhận đặc trưng của giao dịch đích không đổi.
+
+[DuckDB](ml/src/offline_feature_store.py) dựng lịch sử ngoại tuyến. [Redis Lua](backend/app/feature_store/sliding_window.lua) cập nhật cửa sổ trực tuyến.
+[FeatureProjectionAdapter](backend/app/ml/serving.py) từ chối thứ tự cột hoặc hash không được nhận diện.
+Champion nhận 12 cột theo tên từ cùng vector 16 cột mà Shadow sử dụng.
+
+### Đối soát Chronon
+
+[Chronon](ml/src/chronon_consistency.py) đọc `scoring_outbox.chronon_snapshot`, kiểm tra danh tính giao dịch và dựng lại lịch sử từ đầu bằng DuckDB.
+Lấy mẫu ngẫu nhiên các hàng outbox có thể làm mất lịch sử cần cho cửa sổ thời gian.
+
+| Phép kiểm tra | Kết quả | Tầng bằng chứng |
+| --- | --- | --- |
+| Đối soát 4 giao dịch × 16 cột trên môi trường tạm | `max_abs_diff = 0.0` | `L1_RUNTIME` |
+| Cố ý tăng `card_tx_count_1h` thêm 0,001 | `CHRONON_SKEW_DETECTED` | `L2_TEST_PROOF` |
+
+[Báo cáo drift](docs/04-ml-reports/drift-report.md) phân biệt hai phép kiểm tra trên.
+Sai số bằng 0 ở mẫu nhỏ chưa xác nhận tính nhất quán liên tục khi sự kiện đến trễ hoặc Redis đạt giới hạn lưu lịch sử.
+
+## 4. Mô hình, calibration và quyết định giữ Champion
+
+### So sánh trên cùng tập holdout
+
+[Hồ sơ mô hình](docs/04-ml-reports/model-card.md) so sánh 88.581 cặp dự đoán trên IEEE-CIS theo chính sách v1.1 với `λ = 0`.
+Tổn thất dưới đây là kết quả mô phỏng trên nhãn quan sát được.
+
+| Chỉ số | Champion v1.2.0 | Shadow v2.2.0 |
+| --- | ---: | ---: |
+| Mô hình | DualONNX-1D | TriONNX Smooth |
+| PR-AUC | 0,201642 | 0,196999 |
+| ECE | 0,004580 | 0,004948 |
+| Brier Score | 0,030527 | 0,031032 |
+| Tỷ số giữa tổng xác suất dự báo và số ca gian lận (nhóm từ 500 USD) | 0,795506 | 0,970533 |
+| Tổn thất mô phỏng (USD) | 242.039,768 | 249.987,964 |
+
+Champion kết hợp 60% LightGBM hiệu chỉnh bằng isotonic regression và 40% XGBoost hiệu chỉnh bằng sigmoid.
+Shadow kết hợp LightGBM, XGBoost và TabResNet theo tỷ trọng 40/40/20.
+Bước calibration của Shadow dùng hồi quy logistic với xác suất tổng hợp và số tiền giao dịch.
+
+### Vì sao không thay mô hình đang phục vụ?
+
+Ở nhóm từ 500 USD, tổng xác suất gian lận do Shadow dự báo gần số ca quan sát hơn.
+Tuy nhiên, dự báo đúng tổng số ca vẫn có thể phân bổ sai rủi ro giữa các giao dịch.
+Chi phí duyệt nhầm và chặn nhầm tăng nhiều hơn phần tiết kiệm từ kiểm tra thủ công.
+
+Shadow đạt 7/7 kiểm tra thành phần nhưng làm tăng tổn thất **7.948,196 USD**.
+[Quy tắc thay Champion](backend/app/ml/serving.py) còn yêu cầu tổn thất thấp hơn mô hình đang phục vụ.
+Quyết định `HOLD_MODEL_PROMOTION` cho thấy điều kiện kinh tế đã ngăn việc thay mô hình chỉ vì một chỉ số theo nhóm cải thiện.
+
+[Kiểm định mSPRT](ml/src/shadow_msprt.py) dùng `raw_decision` trước exploration để so sánh các cặp có nhãn.
+Kết luận hồi cứu `KEEP_CHAMPION` được báo cáo riêng.
+Trong kiểm thử với 2.000 cặp cùng chọn `BLOCK`, 60 lần chuyển sang `REVIEW` do exploration vẫn cho mức tiết kiệm trung bình bằng 0.
+
+Nhánh nghiên cứu `feat/v3-apex-training` có trạng thái `HOLD_V3_RESEARCH`. Kết quả của nhánh này nằm ngoài phạm vi bản phát hành `v3.0.0` trên `main`.
+
+## 5. Kiến trúc phục vụ giao dịch của v3.0.0
+
+[ADR-008](docs/02-architecture/adr/ADR-008-v3-single-tx-slim-worker-and-secure-defaults.md) mô tả cơ chế ghi giao dịch, giới hạn tải và worker.
+[ADR-009](docs/02-architecture/adr/ADR-009-v3-bounded-exploration-7proxy-drift-and-chronon-parity.md) bổ sung cách lưu quyết định, đối soát và triển khai tương thích ngược.
 
 ```text
-Client -> FastAPI (3 Uvicorn workers)
-          +-- Admin (4/4) -> X-Admin-Token -> Rules / promote / rollback
-          +-- Scoring -> Redis Lua EVALSHA (lease, queue_lambda, fraud:config:token)
-                         -> Snapshot (16 features)
-                            +-- 16 -> 12 -> DualONNX v1.2.0 -> Policy + Rules
-                            |               -> TreeSHAP (REVIEW / BLOCK)
-                            |               -> PostgreSQL TX1 (card_uid lock, outbox) -> COMMIT
-                            |               -> Redis EVALSHA -> enqueue_nowait -> Client
-                            +-- 16 -> 16 -> Async Shadow TriONNX v2.2.0 (post-commit)
-                                            -> Queue 512 -> ThreadPool 1
-                                            -> AsyncSession -> shadow_predictions
-
-Queue 4096 -> UNNEST (100 IDs / 50 ms) -> scoring_outbox.projected
-Outbox -> Relay -> Redpanda -> Consumer -> PostgreSQL
-                                          + observed labels -> Drift / IPS / mSPRT
+POST /v1/scoring + Idempotency-Key
+  -> FastAPI / Gradient2 --------------------------> HTTP 503 + Retry-After
+  -> Redis Lua: sliding windows + config_epoch
+  -> PostgreSQL: history + config_epoch
+  -> ONNX Runtime: Champion -> policy + rules -> bounded exploration
+  -> PostgreSQL TX1: CTE + pg_advisory_xact_lock
+       |  transactions + fraud_predictions + review_cases? + scoring_outbox
+       |
+       +-> Redis projection -> AsyncProjectionBatcher -> projected
+       |                   +-> HTTP 200
+       +-> Shadow runner -> shadow_predictions
+       +-> Outbox relay -> Redpanda / Kafka -> slim worker -> event sink
+       +-> Chronon snapshot -> DuckDB replay
 ```
 
-**Zero-Split-Brain.** Hai model nhận cùng một snapshot. Shadow ghi kết quả bằng `AsyncSession` riêng sau commit. Request trùng đi qua `SAVEPOINT` để kiểm tra và trả lại kết quả đã lưu. Relay chỉ đánh dấu `published` sau ACK. Kafka key là `card_uid`, consumer loại trùng bằng `event_id = transaction_id`.
+### Từ yêu cầu đến quyết định
 
-## 3. Vòng đời ML và bản đồ repository
+[FastAPI](backend/app/api/routes.py) nhận giao dịch theo [OpenAPI v1.1.0](contracts/openapi.yaml).
+[Gradient2](backend/app/core/admission_control.py) điều chỉnh số yêu cầu đồng thời theo độ trễ từng worker.
+Khi hết khả năng tiếp nhận hoặc mức sử dụng nhóm kết nối cơ sở dữ liệu đạt 85%, dịch vụ trả `503` kèm `Retry-After: 1`.
+Ứng dụng gọi API cần chờ theo chỉ dẫn và dùng lại cùng `Idempotency-Key`.
+
+Redis Lua đọc lịch sử và phiên bản cấu hình trong cùng lượt truy cập.
+[Lua CAS](backend/app/services/config_cache.py) so sánh `config_epoch` để phiên bản cũ không ghi đè phiên bản mới.
+Truy vấn lịch sử trên PostgreSQL đối chiếu lại phiên bản đã commit, kể cả khi Redis chưa nhận được thông báo thay đổi.
+
+[Luồng chấm điểm](backend/app/services/scoring_service.py) chạy suy luận trước bước ghi.
+Với quyết định khác `APPROVE`, dịch vụ lấy thêm các yếu tố giải thích.
+Shadow nhận việc bất đồng bộ sau khi giao dịch được ghi thành công.
+
+### Bảo toàn ACID và xử lý yêu cầu trùng
+
+Trên hot path, hệ thống dùng một giao dịch ghi duy nhất (single-TX). Trong TX1, một CTE ghi giao dịch, dự đoán, hồ sơ cần kiểm tra nếu có và outbox.
+Lệnh `pg_advisory_xact_lock` khóa theo thẻ trong phạm vi giao dịch.
+Khi khởi động, [backend](backend/app/main.py) kiểm tra `synchronous_commit` và từ chối chạy bản phát hành nếu giá trị là `off`.
+
+| Tình huống | Hành vi đã kiểm thử |
+| --- | --- |
+| 20 yêu cầu đồng thời, cùng khóa và nội dung | Cùng kết quả HTTP 200, một giao dịch, một dự đoán, một hồ sơ, một outbox và một lần tăng bộ đếm Redis |
+| Dùng lại khóa với nội dung khác | HTTP 409, giữ nguyên giao dịch đã ghi |
+| 20 yêu cầu cùng kết thúc một hồ sơ với cùng `expected_version` | Optimistic locking cho phép một cập nhật, 19 yêu cầu nhận HTTP 409 |
+| Lỗi giữa các bước ghi | PostgreSQL rollback toàn bộ giao dịch |
+
+Xem [hợp đồng sự kiện và khóa](contracts/events-and-locks.md) cùng [kiểm thử ACID và tranh chấp](tests/test_scoring_acid_and_locks.py).
+
+### Cập nhật lịch sử và phát sự kiện
+
+- Sau commit, Redis cập nhật lịch sử theo mã giao dịch. [AsyncProjectionBatcher](backend/app/services/projection_batcher.py) ghi nhận `projected` theo lô, nên cờ này có thể trễ hơn lần ghi Redis.
+- Mỗi yêu cầu sửa tối đa 5 bản ghi tồn đọng trên hot path. Sweeper xử lý các hàng đã tồn tại hơn 5 giây mà vẫn có `projected=false`, kể cả khi thẻ không phát sinh giao dịch mới.
+- [Outbox relay](backend/app/workers/outbox_relay.py) cập nhật `published` sau xác nhận của broker. Việc phát sự kiện và cập nhật lịch sử có hai trạng thái xác nhận độc lập.
+- Trên `transactions.scored`, khóa Kafka là `card_uid`. [Consumer](backend/app/workers/stream_consumer.py) loại sự kiện trùng bằng `event_id`, có giá trị bằng `transaction_id`.
+
+[Migration 0009](backend/alembic/versions/0009_outbox_isolated_columns.py) áp dụng Expand-and-Contract bằng cách thêm hai cột riêng cho `traceparent` và `chronon_snapshot`.
+Trigger chuyển metadata từ payload cũ khi backfill và trong thời gian các phiên bản cùng ghi.
+Khi rollback ứng dụng về `v2.2.1`, bộ lọc cũ vẫn loại được hai khóa nội bộ `_policy` và `_shadow`.
+
+Relay loại các khóa bắt đầu bằng `_` ở mọi cấp của JSON và truyền `traceparent` qua header Kafka.
+Phép đo `L1_RUNTIME` xác nhận cùng dấu vết W3C qua HTTP, TX1, Kafka và nhật ký consumer.
+[Image worker](infra/Dockerfile.worker) tách khỏi môi trường suy luận. Backend và worker chạy dưới tài khoản non-root có UID `10001`, dùng hệ thống tệp gốc chỉ đọc và không dùng bind-mount.
+
+## 6. Giám sát vòng kín và đánh giá chính sách phản thực
+
+### Thu thập nhãn có kiểm soát
+
+Khi hệ thống luôn chặn một loại giao dịch, kết quả nếu cho phép thanh toán có thể không bao giờ được quan sát.
+Đây là vấn đề selective labels. [Bounded exploration](backend/app/services/exploration.py) tạo cơ hội kiểm tra một phần nhóm bị chặn, trong giới hạn sau.
+
+- Chỉ xét quyết định `BLOCK` từ mô hình với số tiền tối đa 150 USD. Mọi quyết định từ quy tắc được giữ nguyên.
+- HMAC-SHA256 kết hợp `external_tx_id` với salt dùng chung giữa các worker để gán nhóm ổn định. Bản phát hành mặc định chuyển khoảng 3% số giao dịch đủ điều kiện sang `REVIEW`.
+- TX1 lưu `raw_decision`, `decision`, `is_explored` và `logged_propensity`. Trong nhóm đủ điều kiện, xác suất của hành động đã phục vụ là 0,03 cho `REVIEW` và 0,97 cho `BLOCK`.
+- Để tắt exploration, đặt `FRAUD_EXPLORATION_RATE=0.0` và tạo lại backend đồng bộ, giữ nguyên salt. Kiểm thử xác nhận giao dịch được chọn vẫn là `BLOCK` với propensity bằng 1.
+
+### Phạm vi suy luận từ nhãn quan sát được
+
+[Đánh giá chính sách phản thực](ml/src/counterfactual_ope.py) dùng Doubly Robust để kết hợp dự báo tổn thất ngoài fold với phần sai số đã hiệu chỉnh theo propensity.
+Nếu nhóm quan sát chỉ có `BLOCK` và `REVIEW`, hệ thống từ chối ước lượng chính sách đích chọn `APPROVE` vì thiếu overlap.
+Xác suất được đưa đi kiểm tra và xác suất đã nhận được nhãn trưởng thành là hai đại lượng khác nhau.
+
+CUPED dùng thông tin có trước can thiệp để giảm phương sai khi phù hợp.
+Kiểm định tuần tự theo nhóm (GST) dùng phương pháp Lan-DeMets với biên O'Brien-Fleming và lịch phân tích định trước.
+Cần chọn trước kiểm định chính để giữ ngân sách sai số khi xem kết quả nhiều lần.
+
+### Phát hiện thay đổi quan hệ giữa đặc trưng và nhãn
+
+[Bộ giám sát tổng hợp](ml/src/composite_drift.py) theo dõi bảy nhóm tín hiệu.
+
+1. Phân phối từng đặc trưng.
+2. Phân phối điểm và tỷ trọng từng hành động.
+3. Độ rộng khoảng Venn-ABERS và sai số calibration theo nhóm số tiền.
+4. Bất đồng giữa Champion và Shadow.
+5. Tín hiệu nghiệp vụ từ nhãn sớm theo nguồn hồ sơ.
+6. Độ tươi của nhãn và dữ liệu exploration.
+7. Thay đổi từ nguồn dữ liệu và vùng thiếu quan sát.
+
+Khi tính bất đồng, hệ thống so `raw_decision` với `shadow_decision` để loại ảnh hưởng của exploration.
+
+[Thí nghiệm concept drift](docs/04-ml-reports/drift-report.md) giữ nguyên 400 vector, điểm và hành động, rồi đổi 200 nhãn của nhóm exploration từ 0 sang 1.
+Phân phối đặc trưng ổn định nhưng quan hệ $P(Y \mid X)$ thay đổi.
+Kiểm định Fisher phát hiện thay đổi ở nhóm exploration trong khi kiểm tra đặc trưng không phát cảnh báo.
+Đây là bằng chứng `L2_TEST_PROOF` trên dữ liệu tổng hợp có tín hiệu mạnh. Khả năng phát hiện thay đổi nhỏ trong vận hành vẫn cần đo riêng.
+
+## 7. Kiểm chứng hiệu năng và mức độ sẵn sàng của hệ thống ML
+
+### Hiệu năng và ngoại lệ khi phát hành
+
+[Báo cáo độ trễ](docs/03-performance/latency-benchmark-report.md) ghi nhận ba lượt Disk-WAL độc lập trên PostgreSQL với `fsync=on` và `synchronous_commit=on`.
+Mỗi mức đồng thời `c` có 20 yêu cầu làm nóng và 150 yêu cầu đo mỗi lượt.
+Throughput tính mọi phản hồi. Goodput chỉ tính HTTP 200 trên cùng khoảng thời gian.
+Các cột RPS và p95 dưới đây là trung vị của ba kết quả từng lượt.
+
+| c | Goodput PR-16 (RPS) | Tổng RPS v3.0.0 | Goodput v3.0.0 (RPS) | Thay đổi goodput | p95 HTTP 200 (ms) | HTTP 503 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 25 | 284,828 | 259,550 | 259,550 | −8,87% | 112,438 | 0/450 |
+| 50 | 281,782 | 329,847 | 291,022 | +3,28% | 213,925 | 56/450 |
+
+**Ở `c=50`**, khi cả ba worker giảm về mức sàn, tổng số vị trí xử lý đồng thời là `3 x 16 = 48`.
+Mỗi worker áp dụng giới hạn riêng nên việc phân bố kết nối cũng ảnh hưởng đến load shedding.
+Cả ba lượt đều trả mã thoát 1 do có HTTP 503. Tổng RPS cao hơn 313 nhưng goodput trung vị vẫn dưới mục tiêu 313 RPS.
+
+**Ở `c=25`**, cả 450 yêu cầu đều thành công. Goodput từng lượt dao động từ 252,887 đến 284,571 RPS.
+Trung vị giảm 8,87%. PR-16 chạy thêm các mức tải thấp trước khi đo, làm thay đổi lịch sử kết nối và admission control.
+Ba lượt đo ngắn chưa đủ để tách ảnh hưởng của từng thay đổi hay kết luận mức giảm chỉ do biến thiên ngẫu nhiên.
+
+[Waiver của v3.0.0](CHANGELOG.md) ghi nhận cả hai giới hạn.
+Lượt đo riêng với `--profile` xác nhận `write_scopes=1` và `tx2_ms=0.000` trên các yêu cầu thành công.
+Độ trễ ASGI tuần tự và p95 dưới tải đồng thời phản ánh hai điều kiện đo khác nhau.
+
+### Mức độ sẵn sàng theo Google ML Test Score
+
+[Bảng đánh giá 28 tiêu chí](docs/04-ml-reports/ml-test-score-v3.md) áp dụng cách chấm nội bộ theo Breck và cộng sự.
+Một kiểm tra tự động đầy đủ được 1 điểm, bằng chứng một phần được 0,5 điểm, thiếu bằng chứng được 0 điểm.
+Điểm chung bằng điểm thấp nhất trong bốn nhóm.
+
+| Nhóm tiêu chí | v2.2.1 | v3.0.0 (PR-18) |
+| --- | ---: | ---: |
+| Dữ liệu | 3,5 | 4,0 |
+| Mô hình | 2,5 | 3,0 |
+| Hạ tầng | 5,5 | 5,5 |
+| Giám sát | 4,5 | 5,5 |
+| **Automated Readiness** | **2,5/7,0** | **3,0/7,0** |
+
+Giám sát tăng từ 4,5 lên 5,5 nhờ hai tiêu chí cùng tăng 0,5 điểm.
+Chronon phát hiện sai lệch được chủ động đưa vào dữ liệu. Kiểm thử nhãn sớm xác nhận cảnh báo concept drift và sai số calibration theo nhóm số tiền.
+Nhóm mô hình giới hạn điểm chung ở 3,0 vì còn thiếu đối chiếu với tổn thất thực, kiểm chứng đầy đủ việc tinh chỉnh siêu tham số và đánh giá tác động theo nhóm khách hàng.
+
+### Khoảng trống quan sát thực tế (Production Observation Gap)
+
+| Bằng chứng còn thiếu | Trạng thái |
+| --- | --- |
+| Chargeback sau 30–60 ngày và tương quan giữa các tín hiệu thay thế với tổn thất thực | `NOT_VERIFIED` |
+| Ít nhất 312 mẫu exploration độc lập có kết quả kiểm toán | `NOT_VERIFIED` |
+| Hiệu quả tài chính, chi phí `REVIEW` và tải hàng đợi dài hạn | `NOT_VERIFIED` |
+| Độ bao phủ và phân bố tác động giữa các nhóm khách hàng | `NOT_VERIFIED` |
+| Cảnh báo từ nguồn dữ liệu đến người trực, tuổi mô hình, SLO và sai lệch đặc trưng liên tục | `NOT_VERIFIED` |
+
+## 8. Cấu trúc kho mã và hướng dẫn tái lập
 
 ```text
-[1] Bài toán -> [2] EDA -> [3] Split và feature -> [4] Train và đánh giá
-             -> [5] Calibration và policy -> [6] Serving và ACID -> [7] Giám sát
-
-fintech-fraud-shield/
-+-- contracts/  [1]       Bài toán, feature, policy, OpenAPI và state machine
-+-- ml/         [2–5, 7]  Dữ liệu và EDA, split, train, calibration, drift
-+-- shared/     [1, 3, 5] Định nghĩa feature và hàm tính loss
-+-- backend/    [3, 6, 7] Redis Lua, ONNX, FastAPI, Alembic và worker streaming
-+-- infra/      [6, 7]    Docker và Compose
-+-- scripts/    [3, 6]    Static guards, kiểm tra contract và benchmark
-+-- tests/      [1–7]     Parity, ACID, fault injection và hồi quy
-+-- docs/       [1–7]     Quyết định kiến trúc và bằng chứng thực nghiệm
+.
+|-- contracts/   # Đặc trưng, chính sách, API, sự kiện và máy trạng thái
+|-- shared/      # Đặc tả đặc trưng và phép tính tổn thất dùng chung
+|-- ml/          # Cấu hình, dữ liệu ngoại tuyến, huấn luyện và giám sát
+|-- backend/     # FastAPI, ONNX Runtime, worker và migration Alembic
+|-- infra/       # Dockerfile và cấu hình Compose
+|-- scripts/     # Kiểm tra hợp đồng, đo hiệu năng và đánh giá bằng chứng
+|-- tests/       # Kiểm thử đơn vị, tích hợp, tranh chấp và phục hồi
++-- docs/        # Quyết định kiến trúc, báo cáo ML và hiệu năng
 ```
 
-## 4. Chống rò rỉ và kiểm tra parity
+### Chuẩn bị môi trường
 
-- **Thời gian.** Chia IEEE-CIS theo thứ tự giao dịch, giữ các timestamp trùng nhau trong cùng tập. Purged embargo 72 giờ giữa các tập. Mỗi fold chỉ học từ quá khứ. Khóa SHA-256 lựa chọn trên Validation trước khi tạo receipt cho một lượt chấm Holdout.
-- **Feature.** DuckDB offline và Redis Lua online chỉ lấy lịch sử `[t-W, t)`. [Kiểm thử parity](tests/test_online_offline_parity.py) ghi nhận sai số tuyệt đối lớn nhất `4.44e-16`. [Kiểm thử leakage](tests/test_temporal_leakage.py) thay đổi các dòng tương lai.
-- **Schema.** [Feature contract v2.0](contracts/feature-contract.json) có 16 cột. `FeatureProjectionAdapter` ánh xạ 12 cột cũ theo tên. Sai số projection bằng 0. Thiếu cột hoặc hash lạ sẽ chặn inference.
-
-```text
-schema_hash = 0c1e2c5e9cd8a7caaf26f028f2bf419019f3debbd9c3c4f86b87273d243ea140
-```
-
-## 5. Kết quả ML và quyết định giữ Champion
-
-Policy chọn hành động theo Expected Loss. Bảng dùng nhãn đã quan sát để tính loss mô phỏng theo cùng policy v1.1, với `λ = 0`. Δ tính so với v1.2.0. CP@100 đo precision theo thẻ. Bias là tổng xác suất dự báo chia cho số vụ gian lận thực tế trong nhóm từ 500 USD.
-
-| Model | PR-AUC | CP@100 | Loss USD | Δ USD | Bias ≥ $500 | Quyết định |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Logistic | 0.082349 | 36% | 279,862.016 | +37,822.248 | 1.208925 | Baseline |
-| **DualONNX v1.2.0** | **0.201642** | **76%** | **242,039.768** | 0.000 | 0.795506 | **Active** |
-| LightGBM v2.0.0 | 0.207288 | 79% | 243,470.814 | +1,431.046 | 0.805398 | Giữ v1.2.0 |
-| LightGBM v2.1.0 | 0.195022 | 74% | 245,574.894 | +3,535.126 | 1.119126 | Giữ v1.2.0 |
-| TriONNX v2.2.0 | 0.196999 | 77% | 249,987.964 | +7,948.196 | 0.970533 | Shadow |
-
-**Ba lần `HOLD_MODEL_PROMOTION`.** Cả ba ứng viên đều có loss cao hơn Champion. mSPRT báo riêng `KEEP_CHAMPION`. TriONNX 40/40/20 kết hợp LightGBM, XGBoost và TabResNet, đứng đầu khi tổng hợp ba fold theo tiêu chí `mean + 0.5 × std` và đạt 7/7 gate thành phần. Bias 0.9705 gần 1 hơn nhưng PR-AUC giảm so với Champion. Nhóm giao dịch từ 100 đến dưới 500 USD chiếm 6,182.260 USD trong tổng mức tăng **$7,948.20**. [Model card](docs/04-ml-reports/model-card.md) phân tích theo hành động và giới hạn do nhiều phiên bản dùng lại cùng Holdout.
-
-**Phản hồi nhãn.** Bias của Champion nằm trong ngưỡng [0.85, 1.15] ở W1 và W2, thấp hơn ngưỡng ở W3 và W4. Nếu có nhãn ngay cuối W3, hiệu chỉnh lại làm loss W4 tăng 242.134 USD. Với PSMT 30 ngày, chưa đủ nhãn đủ tuổi để cập nhật từ cửa sổ liền trước. `selective_ips` loại `BLOCK` và dùng trọng số có giới hạn trên giao dịch đã quan sát.
-
-## 6. Hiệu năng, ACID và bảo vệ API
-
-| Bản dịch vụ | c=1 | c=10 | c=25 | c=50 |
-| --- | ---: | ---: | ---: | ---: |
-| v1.2.0 | 52.448 | 80.476 | 93.985 | 84.377 |
-| v2.0.0 | 45.326 | 78.613 | 69.474 | 63.011 |
-| v2.1.0 | 55.833 | 122.849 | 264.136 | 226.466 |
-| v2.2.0 · mốc tham chiếu v2.2.1 | 57.790 | 219.302 | 267.336 | 257.496 |
-| PR-16 (trung vị 3 lượt) | 75.256 | 216.321 | 284.828 | 281.782 |
-| PR-18 (trung vị RPS HTTP 200, 3 lượt) | — | — | 259.550 | 291.022 |
-
-[Disk-WAL](docs/03-performance/latency-benchmark-report.md) đo RPS với PostgreSQL trên volume, `fsync=on` và `synchronous_commit=on`. v1.2.0 chạm trần 40/40 tại c=50. v2.1.0 phục vụ bundle đánh giá v2.0.0. v2.2.0 dùng đúng cặp Active/Shadow, đỉnh 52/72 kết nối.
-
-- **ACID.** [20 request cùng `Idempotency-Key`](tests/test_scoring_acid_and_locks.py) tạo một giao dịch, một dự đoán, một case và một outbox. Redis tăng một lần, 19 `SAVEPOINT`, 0 deadlock. Khi 20 request cùng cập nhật một case, một request thành công và 19 request nhận `409`. [24/24 thẻ](tests/test_hot_path.py) chung email và thiết bị hoàn tất khi thẻ đầu còn giữ khóa.
-- **Projection.** TX1 ghi outbox cùng giao dịch. Mỗi request sửa tối đa 5 projection tồn trên thẻ. Batcher thử lại sau 25 và 75 ms. Tác vụ nền quét các hàng chưa chiếu quá 5 giây, kể cả khi thẻ không phát sinh giao dịch mới. Theo dõi `fraud_projection_pending_age_seconds` và trạng thái degraded khi replay.
-- **Cross-Family Cold Audit.** PR-15 đóng P0 trên Rules. [`_require_admin_token`](backend/app/api/routes.py) dùng `secrets.compare_digest` cho `GET /v1/rules`, `PUT /v1/rules/{rule_id}` và hai POST `/v1/models/{version}/promote`, `/v1/models/{version}/rollback`. Thiếu `X-Admin-Token` trả `401`. Header rỗng, sai hoặc lặp trả `403`. [Test xác thực](tests/test_serving.py) cũng kiểm tra local mode.
-- **Đóng gói.** Bản build Compose cuối của PR-18 có Backend **382.411.208 byte** và Worker **119.535.588 byte**, UID 10001, `read_only: true`, 0 bind-mount. Đối chiếu đủ 32 distribution của Backend và 10 của Worker, không tìm thấy module bị cấm.
-
-## 7. Khởi chạy và tái lập
-
-Chạy PowerShell từ thư mục gốc với Python 3.14.3, `uv` và Docker Compose hỗ trợ `!reset` và `!override`. Trước khi build, khôi phục `ml/artifacts/v12/runtime/` và `ml/artifacts/v22/runtime/` từ nguồn tin cậy, đối chiếu 11 SHA-256 trong [release.json](backend/app/ml/release.json). Full suite cần Docker, fixture và kết quả ML đã khóa của các phiên bản trước trong `ml/data/processed/`. Git không chứa các bộ dữ liệu và trọng số này.
+Chạy PowerShell tại thư mục gốc. [Cấu hình dự án](pyproject.toml) yêu cầu Python từ 3.11 và tách các nhóm phụ thuộc theo nhiệm vụ.
+Các lệnh dưới đây dùng Python 3.14.3 và `uv`. Để so sánh điểm lịch sử, kho mã cục bộ cần có tag `v2.2.1`.
 
 ```powershell
 uv sync --locked --all-groups --python 3.14.3
-uv lock --check
-uv run --locked --all-groups python scripts/verify_contracts.py
-uv run --locked --all-groups python scripts/ast_guards.py --self-test
+uv lock --check #Phiên bản đã kiểm chứng là Python 3.14.3; có thể bỏ --python 3.14.3 để uv dùng Python >= 3.11 sẵn có.
 uv run --locked --all-groups python scripts/ast_guards.py
-uv run --locked --all-groups python scripts/verify_compose.py
-uv run --locked --all-groups ruff check .
-uv run --locked --all-groups mypy backend/app ml/src
-git diff --check
-uv run --locked --all-groups pytest -v tests/ --tb=short
-```
-
-<details>
-<summary>Khởi động và dừng Release Compose</summary>
-
-Nạp `FRAUD_POSTGRES_PASSWORD`, `FRAUD_DATABASE_URL`, `FRAUD_ADMIN_TOKEN` và `FRAUD_EXPLORATION_SALT` từ nguồn secret trong hồ sơ người dùng. Dùng salt ngẫu nhiên riêng ít nhất 16 ký tự, không có khoảng trắng, giống nhau trên mọi worker. Áp dụng đến migration `0009` trước khi khởi động backend và relay mới. Mỗi worker kiểm tra `SHOW synchronous_commit` lúc khởi động. Release từ chối chạy nếu giá trị là `off`. URL dùng driver `postgresql+asyncpg`, host `postgres:5432`, user và database `fraud`. Token ngẫu nhiên có ít nhất 16 ký tự ASCII in được, không có khoảng trắng. Giữ secret ngoài Git và log.
-
-```powershell
-docker build -f infra/Dockerfile.backend -t fintech-fraud-shield/backend:local .
-docker image inspect fintech-fraud-shield/backend:local --format "{{.Size}}"
-docker build -f infra/Dockerfile.worker -t fintech-fraud-shield/worker:local .
-docker compose -p fraud-release -f infra/docker-compose.release.yml up -d --wait postgres redis redpanda
-docker compose -p fraud-release -f infra/docker-compose.release.yml run --rm --no-deps backend alembic -c backend/alembic.ini upgrade head
-docker compose -p fraud-release -f infra/docker-compose.release.yml up -d --wait backend outbox-relay stream-consumer
-docker compose -p fraud-release -f infra/docker-compose.release.yml exec -T backend python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8000/readyz', timeout=5).read().decode('utf-8'))"
-```
-
-Release không mở cổng API ra host. Trạng thái PostgreSQL và Redis trên tmpfs sẽ mất khi dừng container. Khi kết thúc phiên kiểm tra, dọn stack bằng lệnh sau.
-
-```powershell
-docker compose -p fraud-release -f infra/docker-compose.release.yml down
-```
-
-</details>
-
-<details>
-<summary>Benchmark và kiểm thử drift nghiêm ngặt</summary>
-
-```powershell
-uv run --locked --all-groups pytest -W error -v tests/test_v3_exploration_and_monitoring.py tests/test_v3_systems_platform.py
-uv run --locked --all-groups python scripts/verify_platform.py
+uv run --locked --all-groups python scripts/verify_contracts.py
 uv run --locked --all-groups python scripts/ml_test_score_audit.py --json
-uv run --locked --all-groups pytest -W error -v tests/test_stream_replay.py tests/test_drift_monitor.py
-uv run --locked --all-groups python scripts/benchmark_latency.py --mode container --samples 100 --runs 3 --warmup 10 --threshold-ms 40 --outage-drill
-uv run --locked --all-groups python scripts/benchmark_latency.py --mode asgi --samples 100 --runs 3 --warmup 10 --threshold-ms 40
-uv run --locked --all-groups python scripts/benchmark_latency.py --mode container-disk-load --concurrency 1,10,25,50 --requests-per-level 150 --warmup 20
 ```
 
-Chạy lần lượt để tránh tranh chấp tài nguyên. Mỗi benchmark dùng một stack tạm. Chạy riêng lệnh Disk-WAL với `--profile` để đo từng pha và giữ kết quả throughput của lượt không bật profiling.
+### Kiểm thử tích hợp và xác minh bản phát hành
 
-</details>
-
-<details>
-<summary>Chạy API local, gửi giao dịch mẫu và kiểm tra replay</summary>
-
-Sau khi đóng gói artifact, nạp `FRAUD_POSTGRES_PASSWORD`, `FRAUD_DATABASE_URL` và `FRAUD_ADMIN_TOKEN` từ nguồn secret. URL trong mạng Compose dùng driver `postgresql+asyncpg`, user và database `fraud`, host `postgres` và cổng `5432`. Compose truyền URL này vào backend và đặt `FRAUD_REDIS_URL=redis://redis:6379/0`. PostgreSQL và Redis không mở cổng host.
+Cần Docker và Compose hỗ trợ `!reset`, `!override`. [Git loại trừ](.gitignore) dữ liệu và trọng số.
+Trước khi chạy toàn bộ kiểm thử, khôi phục các bộ dữ liệu và kết quả đã khóa trong `ml/data/processed/` từ nguồn tin cậy.
+Đặt hai bộ tệp phục vụ trong `ml/artifacts/v12/runtime/` và `ml/artifacts/v22/runtime/`, rồi đối chiếu 11 SHA-256 với [danh mục phát hành](backend/app/ml/release.json).
 
 ```powershell
+uv run --locked --all-groups python scripts/verify_compose.py
+uv run --locked --all-groups pytest -W error -v tests/test_v3_systems_platform.py tests/test_v3_exploration_and_monitoring.py
+uv run --locked --all-groups pytest -v tests/ --tb=short
 docker build -f infra/Dockerfile.backend -t fintech-fraud-shield/backend:local .
-docker compose -f infra/docker-compose.yml --profile core up -d --wait postgres redis
-docker compose -f infra/docker-compose.yml --profile core run --rm --no-deps backend alembic -c backend/alembic.ini upgrade head
-docker compose -f infra/docker-compose.yml --profile core up -d --wait backend
+docker build -f infra/Dockerfile.worker -t fintech-fraud-shield/worker:local .
+uv run --locked --all-groups python scripts/verify_platform.py
 ```
 
-Từ terminal khác, kiểm tra readiness và gửi một giao dịch mẫu. Gửi lại nguyên request với cùng key để kiểm tra replay.
+[Script xác minh](scripts/verify_platform.py) tạo môi trường tạm với thông tin xác thực riêng, kiểm tra migration `0009 → 0007 → 0009`, chạy thử các dịch vụ và dọn tài nguyên.
+Để tái lập phép đo, chạy từng lệnh riêng. Lặp lại lệnh Disk-WAL ba lần và lưu cả kết quả có mã thoát 1.
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8000/readyz
-$body = @{
-    external_tx_id = "wave03-001"
-    tx_timestamp = "2026-12-01T11:00:00Z"
-    amount = 120
-    card_uid = "card_2001_addr_110"
-    device_id = $null
-    features = @{ TransactionAmt = 120; ProductCD = "W"; card1 = 2001; addr1 = 110; P_emaildomain = "gmail.com" }
-} | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/scoring -ContentType "application/json" -Headers @{"Idempotency-Key" = "wave03-demo-001"} -Body $body
+uv run --locked --all-groups python scripts/benchmark_latency.py --mode asgi
+uv run --locked --all-groups python scripts/benchmark_latency.py --mode container-disk-load --concurrency 25,50
 ```
 
-Kiểm tra `/healthz`, `/readyz`, `/metrics` và `GET /v1/models`. Mặc định startup yêu cầu `FRAUD_ADMIN_TOKEN` cả ở local. Khi chạy trực tiếp ngoài Compose, chỉ tắt xác thực ở môi trường phát triển riêng bằng `FRAUD_REQUIRE_ADMIN_TOKEN=false` và bỏ biến token.
+## 9. Giới hạn, mô hình đe dọa và hướng phát triển
 
-Tắt môi trường local bằng `docker compose -f infra/docker-compose.yml --profile core down`.
-
-</details>
-
-<details>
-<summary>Rollout, giám sát và đánh giá Shadow</summary>
-
-Startup khóa registry bằng `pg_advisory_xact_lock(406, 1)`. Dùng DB và Redis riêng cho v2.2. Kiểm tra registry và lịch sử trước khi chuyển traffic. Prefix Redis chuyển sang `{fraud:config:token}:`. Các hàng đã `projected` không tự nạp lại lịch sử vào prefix mới. Kiểm tra `GET /v1/models`, `/readyz` và `/metrics` trên stack thử nghiệm. Khi quay lại schema v1, khôi phục đồng bộ ứng dụng, bundle, registry và trạng thái feature tương thích. Đổi vai trò qua API chỉ áp dụng với các artifact đã xác minh trong registry.
-
-Replay offline dùng dự đoán đã lưu từ lượt chấm Holdout. Để đọc sink đang hoạt động, chạy tiến trình drift riêng trong môi trường ML, ngoài image worker streaming, với `FRAUD_DATABASE_URL` trỏ tới DB truy cập được từ môi trường worker. Lệnh thứ hai cần event và snapshot tương ứng trong DB.
-
-```powershell
-uv run --locked --all-groups python -W error -m ml.src.drift_monitor --v22
-uv run --locked --all-groups python -m ml.src.drift_monitor
-```
-
-**Đánh giá một cặp Shadow bằng mSPRT**
-
-Chạy trong môi trường ML có quyền đọc PostgreSQL qua `FRAUD_DATABASE_URL`. Chọn trước một cặp version từ `GET /v1/models` và cố định cấu hình kiểm định. Ví dụ sau lấy mốc UTC lúc chạy.
-
-```powershell
-$champion = Read-Host "Version Champion"
-$challenger = Read-Host "Version Challenger"
-$cutoff = [DateTimeOffset]::UtcNow.ToString("o")
-uv run --locked --all-groups python -m ml.src.shadow_msprt --champion $champion --challenger $challenger --reference-time $cutoff
-```
-
-Từ PR-18, [mSPRT](ml/src/shadow_msprt.py) lấy `fraud_predictions.raw_decision` của Champion trước exploration. Với 2.000 cặp cùng chọn BLOCK, kể cả 60 giao dịch chuyển sang REVIEW, test cho `mean_savings = 0.0` và `KEEP_CHAMPION`.
-
-Lệnh in JSON gồm `n`, `mean_savings`, `log_lambda`, `p_value`, `lower_bound` và `verdict`. Cần giữ nguyên các cặp và nhãn đã tính ở lần xem trước. Trong job huấn luyện bất đồng bộ, gọi `await load_dataset(db, reference_time, mode="inverse_maturity_weighted")` từ `ml.src.label_maturity` với mốc có múi giờ. Mặc định hàm dùng `strict_cohort`.
-
-</details>
-
-<details>
-<summary>Tái lập thí nghiệm cũ v2.0 và v2.1 trên môi trường riêng</summary>
-
-Chuẩn bị dữ liệu được phép dùng tại `ml/data/raw/ieee-cis/train_transaction.csv`, `ml/data/raw/ieee-cis/train_identity.csv` và `ml/data/raw/ulb/creditcard.csv`. Cần bộ đối chứng đã xác minh từ v1.2 trong `ml/data/processed/`, gồm `policy_v11.lock.joblib`, `ceiling.lock.json` và `serving_samples.npz`. Git không chứa dữ liệu và trọng số này.
-
-Chỉ dùng các lệnh sau cho thư mục thí nghiệm v2 mới. Giữ nguyên mọi lock, receipt và kết quả đã có. Kiểm tra mã SHA-256 với dòng LOCKED trước khi cho phép một lần chấm Holdout.
-
-```powershell
-uv run --locked --all-groups python -m ml.src.graph_data
-uv run --locked --all-groups python -m ml.src.evaluate_v2_0 trees
-uv run --python 3.12 --no-project --isolated --with torch --with onnx --with onnxruntime --with numpy --index https://download.pytorch.org/whl/cu130 python -m ml.src.train_tabresnet_gpu
-uv run --locked --all-groups python -m ml.src.evaluate_v2_0 lock
-$digest = (Get-FileHash ml/data/processed/v20/selection.json -Algorithm SHA256).Hash.ToLowerInvariant()
-uv run --locked --all-groups python -m ml.src.evaluate_v2_0 score $digest
-uv run --locked --all-groups python -m ml.src.drift_monitor --replay
-```
-
-Bước `score` gọi `pack_v20`. Kết quả nằm tại `ml/data/processed/v20/`. Bundle v2.0 nằm trong `ml/artifacts/v20/` và chỉ phục vụ đối chiếu lịch sử. Replay dùng lại dự đoán đã lưu. Không xóa `score.started` để chấm lại.
-
-Bộ test v2.1 cần có bằng chứng Validation đã khóa trong `ml/data/processed/v21/`. Với thí nghiệm mới, chạy lần lượt các bước `train`, `lock`, `validate <SHA256>` của `python -m ml.src.evaluate_v2_1` sau khi có dữ liệu phát triển và bộ đối chứng v2.0. Bước `score <SHA256>` chỉ dành cho một lượt Holdout mới. Giữ nguyên receipt và kết quả đã chấm.
-
-</details>
-
-## 8. Vận hành v3.0 và giới hạn
-
-| Cơ chế | Hệ quả vận hành |
-| --- | --- |
-| [OpenAPI v1.1.0](contracts/openapi.yaml) và [Settings](backend/app/core/config.py) | Cả bốn thao tác quản trị yêu cầu token mặc định. Release bắt buộc xác thực. |
-| Lua CAS lưu `config_epoch` với `EX 30` | Chạy migration 0007 trước khi đổi worker. PostgreSQL kiểm tra epoch trong lượt đọc lịch sử. |
-| TX1 và [batcher](backend/app/services/projection_batcher.py) | Dấu `projected` có thể trễ. Theo dõi độ sâu hàng đợi và số lượt bỏ qua. Khi nhận 503, chờ theo `Retry-After` rồi thử lại với cùng khóa. Giới hạn admission có thể giảm tới 16 request đồng thời trên mỗi worker. |
-| [Worker](infra/Dockerfile.worker) dùng nhóm `worker` | Mặc định mỗi relay xả tối đa 500 event/s. Consumer ghi `trace_id` sau commit. Xem [ADR-008](docs/02-architecture/adr/ADR-008-v3-single-tx-slim-worker-and-secure-defaults.md). |
-
-### PR-17 và PR-18 · Exploration, giám sát và rollback
-
-Local mặc định tắt exploration. Release dùng `FRAUD_EXPLORATION_RATE=0.03` cho giao dịch tối đa 150 USD bị model chặn. HMAC chọn khoảng 3% để chuyển sang REVIEW. Hard rule luôn được giữ nguyên. Đặt `FRAUD_EXPLORATION_RATE=0.0` và tạo lại backend để tắt trên cả ba worker. Giữ nguyên salt. Bất đồng Shadow dùng quyết định trước exploration.
-
-TX1 lưu propensity của hành động đã phục vụ. [Migration 0009](backend/alembic/versions/0009_outbox_isolated_columns.py) tách `traceparent` và `chronon_snapshot` thành hai cột riêng của `scoring_outbox`. Payload chỉ có trường công khai và hai khóa nội bộ cũ `_policy`, `_shadow`. Bộ lọc v2.2.1 loại được cả hai. Snapshot 16 cột không đi vào HTTP hoặc Kafka. Trace đi qua header.
-
-[ADR-009](docs/02-architecture/adr/ADR-009-v3-bounded-exploration-7proxy-drift-and-chronon-parity.md) mô tả cách vận hành, kết quả benchmark và giới hạn của DR, CUPED, GST. [Scorecard](docs/04-ml-reports/ml-test-score-v3.md) phân biệt kiểm tra tự động với bằng chứng production còn thiếu. Smoke cần hai image local và môi trường có nhóm ML để replay DuckDB. Audit so sánh cần tag local `v2.2.1`.
-
-## 9. Tài liệu
-
-| Câu hỏi | Nguồn |
-| --- | --- |
-| Dữ liệu và mô hình được đánh giá thế nào? | [Temporal audit](docs/04-ml-reports/eda-temporal-audit.md) · [Ablation](docs/04-ml-reports/imbalance-ablation-study.md) · [Model card](docs/04-ml-reports/model-card.md) |
-| Hệ thống xử lý tải và drift ra sao? | [Latency và Disk-WAL](docs/03-performance/latency-benchmark-report.md) · [Drift replay](docs/04-ml-reports/drift-report.md) |
-| Vì sao chọn kiến trúc này? | [ADR-005 · Chi phí](docs/02-architecture/adr/ADR-005-amount-aware-decision-policy-v1-1.md) · [ADR-006 · Lịch sử thực thể](docs/02-architecture/adr/ADR-006-v2-entity-graph-venn-abers-multiworker.md) · [ADR-007 · Projection và cache](docs/02-architecture/adr/ADR-007-v2-2-projection-token-cache-and-rolling-ensemble.md) |
-| Điều gì thay đổi qua các bản? | [Kinh nghiệm triển khai](docs/02-architecture/learned-patterns.md) · [Changelog](CHANGELOG.md) · [Events và locks](contracts/events-and-locks.md) |
+- **Quyền quản trị.** [Cấu hình phát hành](infra/docker-compose.release.yml) bắt buộc xác thực. Bảo vệ `X-Admin-Token` và tách riêng `FRAUD_EXPLORATION_SALT`. Token hợp lệ vẫn nhận HTTP 409 nếu ứng viên chưa đủ điều kiện thay Champion.
+- **Dữ liệu nhạy cảm.** Snapshot chứa khóa tổng hợp \card_uid` (`card1 + addr1`, không phải số thẻ PAN) và số tiền. Hạn chế quyền đọc và thời gian lưu outbox. Theo dõi giao dịch đến trễ và giới hạn 500 sự kiện gần nhất trên mỗi thực thể của Redis.
+- **Dung lượng image.** Backend sau lần build cuối có 382.411.208 byte. So với mốc lịch sử 400.000.000 byte của [v2.2.0](docs/03-performance/latency-benchmark-report.md), phần chênh lệch là 17.588.792 byte. Cần đo lại mỗi khi đổi phụ thuộc.
+- **Migration trên bảng lớn.** Lập kế hoạch backfill, đo thời gian giữ khóa và kiểm tra rollback trước rolling deploy. Downgrade 0009 làm mất metadata trong hai cột mới.
+- **Chi phí quét outbox.** [Truy vấn `PENDING_AGE`](backend/app/services/projection_batcher.py) tìm `min(created_at)` trên các hàng chưa chiếu. [Chỉ mục hiện có](backend/app/db/models.py) dùng `transaction_id`. Nên đo kế hoạch truy vấn trước khi bổ sung partial index trên `created_at` với điều kiện `WHERE NOT projected`.
+- **Nhãn trễ và năng lực phục vụ.** Ưu tiên theo dõi một nhóm giao dịch mới qua 30–60 ngày để đối chiếu tổn thất và chi phí kiểm tra. Đo lại goodput cùng tỷ lệ HTTP 503 dưới tải kéo dài trước khi thay đổi giới hạn tiếp nhận.
