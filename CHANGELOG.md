@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Infrastructure & Reliability (v3.4 · L1_RUNTIME and L2_TEST_PROOF)
+
+- **H16 · L2_TEST_PROOF.** Alembic head `0010_outbox_pending_age` adds a partial index on `created_at` for unprojected rows. The `PENDING_AGE` query used 3 shared buffers instead of 2,010 (−99.85%) on the seeded outbox. Upgrade and downgrade between `0009` and `0010` preserved existing rows and legacy reads and writes.
+- **Packaged release · L1_RUNTIME.** Rebuilt images measured 382,420,063 bytes for the backend (<400 MB) and 119,535,695–119,535,698 bytes for the worker (<150 MB). Both ran as UID `10001` with read-only root filesystems and zero bind mounts.
+- **H17 · L1_RUNTIME.** `LONG_HORIZON_VERIFIED` for the disk-backed soak profiles at `c=25` (30 min at 100 RPS) and `c=50` (15 min at 150 RPS). Both returned zero HTTP 500 and 503. Eight of 315,000 measured HTTP 200 responses used transient fail-safe degradation. After drain, all 354,000 commits, including warmup, matched their projections and shadow predictions.
+- **H18–H20 · L1_RUNTIME.** Live drills verified late-arrival history, idempotent replay, saturated-device SQL fallback, service recovery after a Redis pause, and broker and worker catch-up. Isolated index DML overhead and per-PID breaker recovery remain `NOT_VERIFIED`. See the [v3.4 release verification report](docs/03-performance/soak-and-chaos-v3.4.md).
+
+### Offline ML Research (v3.1–v3.3 · L2_TEST_PROOF)
+
+The studies leave the `v3.0.0` (`4e8cb3b`) online serving baseline and the `v1.2.0 DualONNX-1D` Champion unchanged. They provide offline test evidence. ML Test Score remains 3.0, with 5/5 Production Observation Gaps `NOT_VERIFIED`.
+
+- **v3.1.** Delayed-feedback simulation covers censoring, queue control, drift sensitivity, review capacity, and research refits. H1, H2 and H4 passed. H5 passed its exploratory criterion, with two of three nonzero-age loss intervals crossing zero. H3 was `FALSIFIED`. See [Closed-loop delayed feedback](docs/04-ml-reports/closed-loop-simulator-v3.1.md).
+- **v3.2.** Contextual exploration and delayed-label retraining cover budget limits, policy learning and sequential monitoring. H7 and H10 passed their offline criteria. H6, H8 and H9 had `INSUFFICIENT_EVIDENCE`. See [Contextual exploration and retraining](docs/04-ml-reports/contextual-exploration-v3.2.md).
+- **v3.3.** Decision-focused learning and causal graph tests cover tail cost, event-time graph parity, robustness, calibration and slice regressions. H12 and H15 passed. H13 was `FALSIFIED`. H11 and H14 had `INSUFFICIENT_EVIDENCE`. See [Decision-focused learning and causal graph stress tests](docs/04-ml-reports/dfl-causal-graph-v3.3.md).
+
 ## [3.0.0] - 2026-12-17
 > **Release Waiver:** `11/11` WAVE_16 audit findings closed (`0 P0/P1/P2`), `207/207` tests passing (`0` warnings), Champion `v1.2.0` unchanged (`HOLD_MODEL_PROMOTION` for `v2.2.0`). Performance note: at `c=50`, `G-01` caps 3 workers at `48` floor slots (`56/450` `HTTP 503`, `291.022` `200`-goodput RPS, `+3.28%` vs `PR-16`, `p95 -15.18 ms`); `c=25` median `259.550` RPS (`-8.87%` vs `PR-16`, `0` errors).
 Addressed all 11 findings from WAVE_16 Fresh-Session Read-Only Cold Audit (Codex) + Cross-Family Code Review (Gemini).

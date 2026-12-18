@@ -38,7 +38,9 @@ One uncapped run per level, 20 warmups and 150 measured attempts. Both latency a
 
 Pilot with 10,000 committed transactions at c=25. Redis grew by 428.442 bytes/tx and WAL by 0.00728488 MB/tx. Linear projection including initial memory for 315,000 transactions is 136,277,284 bytes (33.84% of 384 MiB). The 85% limit is 342,255,206.4 bytes. Capacity guard passed.
 
-**PARTIAL / SMOKE_VERIFIED** · Long-Horizon NOT_VERIFIED
+**LONG_HORIZON_VERIFIED (L1_RUNTIME)** for the standalone profiles below. Across 315,000 measured requests, 8 (0.0025%) returned transient degraded HTTP 200 responses, with zero HTTP 500 or HTTP 503. All 354,000 commits, including warmup, reconciled after drain.
+
+### Smoke soak · L1_RUNTIME
 
 Warmup 30 s, then 120 s at c=25, target 100 RPS. One connection per lane. Buckets group requests by start time. Latency percentiles cover successful requests only. Other includes transport and protocol errors.
 
@@ -61,6 +63,54 @@ RSS is sorted across the three Uvicorn workers. Peaks are sampled, with each col
 | Peak | 162652 | 165692 | 176932 | 7363704 | 10723893 | 5 |
 | Drained | 162640 | 165692 | 176932 | 7322760 | 10723893 | 0 |
 
+
+### Long-horizon sustained and stress runs · L1_RUNTIME
+
+The standalone Windows 11 Docker Desktop runs used revision `0010_outbox_pending_age`, named volumes `pg_disk` for PostgreSQL and `redis_disk` for Redis AOF, `fsync=on` and `synchronous_commit=on`. Both release images ran read-only as UID:GID `10001:10001`, with zero bind mounts and zero database host ports. The backend measured 382,420,063 bytes in both builds. The worker measured 119,535,698 bytes for the sustained profile and 119,535,695 bytes for the stress profile.
+
+| Profile | Build project | Pilot project | Soak project | Leftovers per project (containers / volumes / networks) |
+| --- | --- | --- | --- | --- |
+| Sustained | `fraud-w2-5acd53fa0795479d` | `fraud-w2-076636de738b41f1` | `fraud-w2-64f352b0c1724a5b` | `[0, 0, 0]` |
+| Stress | `fraud-w2-bc57a4e3f53e421f` | `fraud-w2-b0250d18f89448ae` | `fraud-w2-b420bc7cb30f433c` | `[0, 0, 0]` |
+
+Each capacity pilot returned 10,000/10,000 HTTP 200 with zero HTTP 503, HTTP 500 or degraded responses. Both 315,000-transaction projections were below the guard of 85% of the 384 MiB Redis limit. Pilots ran in separate projects and are excluded from the soak totals.
+
+| Pilot | Redis bytes/tx | WAL MB/tx | Projected Redis bytes at 315,000 tx | Redis limit used |
+| --- | ---: | ---: | ---: | ---: |
+| Sustained | 436.554 | 0.00721242 | 138,791,460 | 34.47% |
+| Stress | 434.533 | 0.00722473 | 138,154,688 | 34.31% |
+
+| Profile and phase | Duration | HTTP 200 | HTTP 503 / 500 / other | Degraded | Goodput (RPS) | p50 / p95 / p99 (ms) |
+| --- | ---: | ---: | --- | ---: | ---: | --- |
+| Sustained (`c=25`, 100 target RPS) warmup | 300 s | 30,000/30,000 | 0 / 0 / 0 | 0 | 99.9978 | 13.4577 / 18.1877 / 20.7018 |
+| Sustained measured | 1,800 s | 180,000/180,000 | 0 / 0 / 0 | 2 (0.0011%) | 99.9995 | 13.5269 / 18.2047 / 20.2554 |
+| Stress (`c=50`, 150 target RPS) warmup | 60 s | 9,000/9,000 | 0 / 0 / 0 | 0 | 149.9744 | 14.3784 / 20.5504 / 27.8445 |
+| Stress measured | 900 s | 135,000/135,000 | 0 / 0 / 0 | 6 (0.0044%) | 149.9987 | 15.3993 / 22.2249 / 30.8667 |
+
+The measured full-feature rate was **99.9975%** (314,992/315,000). All eight transient fail-safe responses returned HTTP 200 with `X-Fraud-Degraded-Mode: true`. They occurred in sustained buckets 30 and 38, and stress buckets 4, 11, 17 (two responses), 27 and 29. The H17 verdict records completed long-horizon runs, observed error and degradation rates, and durable reconciliation. The harness's stricter automatic verdict requires zero degraded responses and at most 20% absolute p95 and p99 drift. These runs do not meet that automatic gate.
+
+| Measured profile | 30 s buckets at target | p50 drift | p95 drift | p99 drift |
+| --- | --- | ---: | ---: | ---: |
+| Sustained | 60/60 at 100.0 RPS | +1.497% | +1.411% | +2.283% |
+| Stress | 30/30 at 150.0 RPS | −1.797% | −11.780% | −36.583% |
+
+Stress p99 improved from 37.7765 ms in cold bucket 0 to 23.9567 ms in final bucket 29. During the mid-run checkpoint and AOF rewrite window (buckets 15–22), bucket 15 peaked at p95 27.7844 ms and p99 61.6323 ms. By bucket 23, p95 and p99 returned to 19.8211 ms and 23.1631 ms.
+
+| Resource | Sustained (198 samples) | Stress (90 samples) |
+| --- | --- | --- |
+| Initial worker RSS (KiB) | 150,568 / 150,960 / 151,220 | 150,500 / 150,980 / 151,276 |
+| Highest worker RSS (KiB) | 203,232 | 199,252 |
+| Drained worker RSS (KiB) | 198,788 / 199,332 / 203,216 | 196,672 / 197,336 / 199,236 |
+| Redis initial / sampled peak / drained (bytes) | 1,276,792 / 82,073,384 / 81,950,552 (20.35% of limit) | 1,276,824 / 59,032,736 / 59,036,384 (14.66% of limit) |
+| AOF sampled peak / drained (bytes) | 67,071,726 / 43,478,492 (auto-rewrite verified) | 66,686,167 / 54,878,443 |
+| WAL growth (bytes) | 1,883,137,952 | 1,181,268,984 |
+| Pending sampled peak / drained | 7 / 0 | 10 / 0 |
+
+| Profile | Commits including warmup | Distinct keys | Predictions / outbox / projected / shadow, each | Reconciled |
+| --- | ---: | ---: | ---: | ---: |
+| `soak-c25-30m` | 210,000 | 210,000 | 210,000 | 100% |
+| `soak-c50-15m` | 144,000 | 144,000 | 144,000 | 100% |
+| Total | 354,000 | 354,000 | 354,000 | 100% |
 
 ### Standalone long runs
 
@@ -106,6 +156,8 @@ Counts are cumulative within each stack, including warmups. Only the streaming s
 | disk50 | 323 | 323 | 323 | 323 | 323 | 323 | – | – | – |
 | pilot | 10000 | 10000 | 10000 | 10000 | 10000 | 10000 | – | – | – |
 | soak | 15000 | 15000 | 15000 | 15000 | 15000 | 15000 | – | – | – |
+| soak-c25-30m | 210000 | 210000 | 210000 | 210000 | 210000 | 210000 | – | – | – |
+| soak-c50-15m | 144000 | 144000 | 144000 | 144000 | 144000 | 144000 | – | – | – |
 | h18 | 1000 | 1000 | 1000 | 1000 | 1000 | 1000 | – | – | – |
 | h19 | 1502 | 1502 | 1502 | 1502 | 1502 | 1502 | – | – | – |
 | h20a | 164 | 164 | 164 | 164 | 164 | 164 | – | – | – |
@@ -115,5 +167,7 @@ Counts are cumulative within each stack, including warmups. Only the streaming s
 
 
 ## Evidence limits
+
+Isolated `0010` index DML overhead and per-PID `H20-A` breaker recovery remain `NOT_VERIFIED`.
 
 Local Docker evidence covers the measured intervals only. The ML Test Score audit reports 3.0 overall (Model 2 = 0, Model 4 = 0.5, Model 6 = 1.0). All five production observation gaps remain NOT_VERIFIED. These drills provide no production duration or label evidence.

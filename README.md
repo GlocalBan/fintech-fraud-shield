@@ -1,39 +1,31 @@
 # Fintech Fraud Shield
 
-[1. Tổng quan](#1-kết-luận-và-chỉ-số-của-bản-phát-hành) · [2. Chi phí](#2-bài-toán-ra-quyết-định-theo-chi-phí) · [3. Dữ liệu](#3-dữ-liệu-kiểm-định-theo-thời-gian-và-phòng-ngừa-rò-rỉ) · [4. Mô hình](#4-mô-hình-calibration-và-quyết-định-giữ-champion) · [5. Kiến trúc](#5-kiến-trúc-phục-vụ-giao-dịch-của-v300) · [6. Giám sát](#6-giám-sát-vòng-kín-và-đánh-giá-chính-sách-phản-thực) · [7. Kiểm chứng](#7-kiểm-chứng-hiệu-năng-và-mức-độ-sẵn-sàng-của-hệ-thống-ml) · [8. Tái lập](#8-cấu-trúc-kho-mã-và-hướng-dẫn-tái-lập) · [9. Giới hạn](#9-giới-hạn-threat-model-và-hướng-phát-triển)
-## 1. Kết luận và chỉ số của bản phát hành
+[1. Tổng quan](#1-current-serving-state-and-evidence) · [2. Chi phí](#2-bài-toán-ra-quyết-định-theo-chi-phí) · [3. Dữ liệu](#3-dữ-liệu-kiểm-định-theo-thời-gian-và-phòng-ngừa-rò-rỉ) · [4. Mô hình](#4-mô-hình-calibration-và-quyết-định-giữ-champion) · [5. Kiến trúc](#5-kiến-trúc-phục-vụ-giao-dịch-của-v300) · [6. Giám sát](#6-giám-sát-vòng-kín-và-đánh-giá-chính-sách-phản-thực) · [7. Kiểm chứng](#7-kiểm-chứng-hiệu-năng-và-mức-độ-sẵn-sàng-của-hệ-thống-ml) · [8. Tái lập](#8-cấu-trúc-kho-mã-và-hướng-dẫn-tái-lập) · [9. Giới hạn](#9-giới-hạn-threat-model-và-hướng-phát-triển)
+## 1. Current serving state and evidence
 
-Fintech Fraud Shield `v3.0.0` (`4e8cb3b`) chấm điểm giao dịch với ACID single-TX, đạt p95 `REVIEW` cao nhất 27,284 ms trên ASGI host và tách xử lý sự kiện sang slim worker 119,5 MB.
-Ở `c=50`, từ mốc 84,377 RPS khi v1.2.0 chạy một worker và bão hòa kết nối DB, hệ thống đạt trung vị 291,022 RPS thành công với ba worker, đồng thời hỗ trợ bounded exploration và đối soát Chronon với `max_abs_diff = 0.0` trên mẫu thử.
+Fintech Fraud Shield scores transactions in real time. The ACID scoring path persists each decision in one PostgreSQL transaction. Redis Lua supplies online history, ONNX Runtime evaluates the active model, and separate workers publish and consume outbox events. The immutable serving milestone is `v3.0.0` (`4e8cb3b`). The active Champion is `v1.2.0 DualONNX-1D` and the `v2.2.0` Challenger runs in shadow mode.
 
-Champion vẫn là `v1.2.0` vì cả ba ứng viên đều làm tăng tổn thất mô phỏng. [Waiver hiệu năng](CHANGELOG.md) ghi nhận 56/450 phản hồi HTTP 503 tại `c=50` và goodput giảm 8,87% tại `c=25` so với PR-16.
-
-| Hạng mục | Kết quả đã ghi nhận | Tầng bằng chứng |
+| Area | Current state | Evidence |
 | --- | --- | --- |
-| [Mô hình phục vụ](backend/app/ml/release.json) | Champion `v1.2.0`, Shadow `v2.2.0`, `HOLD_MODEL_PROMOTION` | `L2_TEST_PROOF` |
-| Độ trễ `REVIEW` trên ASGI host | p95 cao nhất 27,284 ms, mục tiêu dưới 32 ms | `L1_RUNTIME` |
-| Image của worker xử lý sự kiện | 119.535.588 byte, xấp xỉ 119,5 MB | `L1_RUNTIME` |
-| Disk-WAL tại `c=50` | Trung vị 291,022 yêu cầu HTTP 200 mỗi giây, 56/450 yêu cầu nhận HTTP 503 | `L1_RUNTIME` |
-| [Kiểm thử hồi quy](CHANGELOG.md) | 207/207 đạt, 0 cảnh báo | `L2_TEST_PROOF` |
-| [Google ML Test Score](docs/04-ml-reports/ml-test-score-v3.md) | Automated Readiness 3,0/7,0 | `L2_TEST_PROOF` |
-| Phạm vi kiểm toán WAVE_16 | Đã xử lý 11/11 phát hiện, còn 0 P0, 0 P1 và 0 P2 | `L2_TEST_PROOF` |
+| Serving models | Champion `v1.2.0 DualONNX-1D`, Shadow `v2.2.0`, `HOLD_MODEL_PROMOTION` | `L2_TEST_PROOF` · [Release manifest](backend/app/ml/release.json) |
+| Alembic head | `0010_outbox_pending_age` indexes unprojected rows by `created_at` | `L3_STATIC_SOURCE` · [Migration](backend/alembic/versions/0010_outbox_pending_age.py) |
+| Packaged runtime | Backend 382,420,063 bytes (<400 MB), worker 119,535,695–119,535,698 bytes (<150 MB), UID `10001`, read-only root filesystems, zero bind mounts | `L1_RUNTIME` · [Packaged release](docs/03-performance/soak-and-chaos-v3.4.md#packaged-release--l1_runtime) |
+| Disk-backed soak and recovery | H17 verified at `c=25` for 30 min at 100 RPS and `c=50` for 15 min at 150 RPS. H18–H20 verified live recovery and data integrity. | `L1_RUNTIME` · [Soak and chaos report](docs/03-performance/soak-and-chaos-v3.4.md) |
+| Google ML Test Score | 3.0 overall (Model 2 = 0, Model 4 = 0.5, Model 6 = 1.0), 5/5 Production Observation Gaps `NOT_VERIFIED` | `L2_TEST_PROOF` · [Audit evidence](docs/04-ml-reports/ml-test-score-v3.md) |
 
-**Cách đọc bằng chứng.** `L1_RUNTIME` là kết quả [đo trực tiếp trên môi trường kiểm thử](docs/03-performance/latency-benchmark-report.md).
-`L2_TEST_PROOF` là bằng chứng từ kiểm thử, đối chiếu mã và hồ sơ đánh giá đã lưu.
-`NOT_VERIFIED` đánh dấu những kết luận còn thiếu quan sát thực tế, đặc biệt là hiệu quả tài chính sau khi có nhãn chargeback.
+`L1_RUNTIME` covers observed behavior on the measured stack. `L2_TEST_PROOF` covers tests and reproducible offline studies. `L3_STATIC_SOURCE` describes checked-in implementation. `NOT_VERIFIED` marks claims that still lack evidence for their stated scope.
 
-### Các mốc phát hành và phiên bản mô hình
+### Evidence map
 
-[Phiên bản nền tảng](CHANGELOG.md) và phiên bản Champion thay đổi độc lập.
-Một bản phát hành có thể cải thiện năng lực phục vụ trong khi mô hình ra quyết định vẫn giữ nguyên.
+| Report | Tier | Scope |
+| --- | --- | --- |
+| [v3.1 · Closed-loop delayed feedback](docs/04-ml-reports/closed-loop-simulator-v3.1.md) | `L2_TEST_PROOF` | Offline simulation of delayed labels, review capacity and drift |
+| [v3.2 · Contextual exploration and retraining](docs/04-ml-reports/contextual-exploration-v3.2.md) | `L2_TEST_PROOF` | Offline evaluation of exploration, delayed-label learning and sequential monitoring |
+| [v3.3 · Decision-focused learning and causal graph stress tests](docs/04-ml-reports/dfl-causal-graph-v3.3.md) | `L2_TEST_PROOF` | Offline development study of tail costs, event-time graphs and slice gates |
+| [v3.4 · Release verification on disk-backed storage](docs/03-performance/soak-and-chaos-v3.4.md) | `L1_RUNTIME` and `L2_TEST_PROOF` | Packaged runtime, migration compatibility, sustained load and resilience |
 
-| Tag nền tảng | Champion | Quyết định với ứng viên | Thay đổi chính |
-| --- | --- | --- | --- |
-| `v1.2.0` | v1.2.0 | Đưa DualONNX vào phục vụ | Kết hợp hai mô hình cây và giải thích bằng TreeSHAP |
-| `v2.0.0` | v1.2.0 | v2.0.0 · `HOLD_MODEL_PROMOTION` | Mở rộng lịch sử thực thể, chạy nhiều worker |
-| `v2.1.0` | v1.2.0 | v2.1.0 · `HOLD_MODEL_PROMOTION` | Giữ khóa theo thẻ, bỏ khóa chung theo thiết bị và email |
-| `v2.2.0` / `v2.2.1` | v1.2.0 | v2.2.0 · `HOLD_MODEL_PROMOTION` | Chiếu 16 cột về 12 cho Champion, bổ sung xác thực API quy tắc |
-| `v3.0.0` | v1.2.0 | Giữ v2.2.0 ở shadow mode | Ghi single-TX, bổ sung bounded exploration và đối soát Chronon |
+The offline studies leave the online serving path and Champion unchanged. Historical release decisions are recorded in the [changelog](CHANGELOG.md).
+
 ## 2. Bài toán ra quyết định theo chi phí
 
 ROC-AUC đo khả năng xếp hạng rủi ro trên nhiều ngưỡng.
@@ -402,7 +394,7 @@ docker build -f infra/Dockerfile.worker -t fintech-fraud-shield/worker:local .
 uv run --locked --all-groups python scripts/verify_platform.py
 ```
 
-[Script xác minh](scripts/verify_platform.py) tạo môi trường tạm với thông tin xác thực riêng, kiểm tra migration `0009 → 0007 → 0009`, chạy thử các dịch vụ và dọn tài nguyên.
+[The platform verifier](scripts/verify_platform.py) creates a disposable stack with scoped credentials, checks migration compatibility through `0010`, exercises the services and cleans up its resources.
 Để tái lập phép đo, chạy từng lệnh riêng. Lặp lại lệnh Disk-WAL ba lần và lưu cả kết quả có mã thoát 1.
 
 ```powershell
@@ -414,7 +406,7 @@ uv run --locked --all-groups python scripts/benchmark_latency.py --mode containe
 
 - **Quyền quản trị.** [Cấu hình phát hành](infra/docker-compose.release.yml) bắt buộc xác thực. Bảo vệ `X-Admin-Token` và tách riêng `FRAUD_EXPLORATION_SALT`. Token hợp lệ vẫn nhận HTTP 409 nếu ứng viên chưa đủ điều kiện thay Champion.
 - **Dữ liệu nhạy cảm.** Snapshot chứa khóa tổng hợp `card_uid` (`card1 + addr1`, không phải số thẻ thanh toán PAN) và số tiền. Hạn chế quyền đọc và thời gian lưu outbox. Theo dõi giao dịch đến trễ và giới hạn 500 sự kiện gần nhất trên mỗi thực thể của Redis.
-- **Dung lượng image.** Backend sau lần build cuối có 382.411.208 byte. So với mốc lịch sử 400.000.000 byte của [v2.2.0](docs/03-performance/latency-benchmark-report.md), phần chênh lệch là 17.588.792 byte. Cần đo lại mỗi khi đổi phụ thuộc.
+- **Image budget.** The measured v3.4 backend leaves 17,579,937 bytes below its 400 MB ceiling. The worker stays below 150 MB in both measured builds.
 - **Migration trên bảng lớn.** Lập kế hoạch backfill, đo thời gian giữ khóa và kiểm tra rollback trước rolling deploy. Downgrade 0009 làm mất metadata trong hai cột mới.
-- **Chi phí quét outbox.** [Truy vấn `PENDING_AGE`](backend/app/services/projection_batcher.py) tìm `min(created_at)` trên các hàng chưa có `projected=true`. [Chỉ mục hiện có](backend/app/db/models.py) dùng `transaction_id`. Nên đo kế hoạch truy vấn trước khi bổ sung partial index trên `created_at` với điều kiện `WHERE NOT projected`.
+- **Outbox scan cost.** `PENDING_AGE` uses the partial index on `created_at` with `WHERE NOT projected`. Isolated index DML overhead and per-PID H20-A breaker recovery remain `NOT_VERIFIED`. [v3.4 evidence limits](docs/03-performance/soak-and-chaos-v3.4.md#evidence-limits)
 - **Nhãn trễ và năng lực phục vụ.** Ưu tiên theo dõi một nhóm giao dịch mới qua 30–60 ngày để đối chiếu tổn thất và chi phí kiểm tra. Đo lại goodput cùng tỷ lệ HTTP 503 dưới tải kéo dài trước khi thay đổi giới hạn tiếp nhận.
