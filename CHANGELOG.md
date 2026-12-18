@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.4.0] - 2026-12-18
 
 ### Infrastructure & Reliability (v3.4 · L1_RUNTIME and L2_TEST_PROOF)
 
