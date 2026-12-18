@@ -1,0 +1,16 @@
+seed: 42
+development_sha256: d67f174868b0227af417560cd20ea58373a1d5696f9d23025f8f30095b4ccd9c
+base_train_days: [0, 42]
+calibration_days: [45, 59]
+embargo_sec: 259200
+psmt_days: 30
+generation_windows_days: [[92, 106], [106, 120], [120, 134]]
+canary_days: [137, 149]
+e_min: 0.005
+e_max: 0.05
+budget:
+  window_sec: 3600
+  hourly_count: 60
+  hourly_exposure_cents: 300000
+  per_entity_count: 2
+  fail_closed: true
