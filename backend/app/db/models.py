@@ -182,6 +182,7 @@ class ScoringOutbox(QueueSnapshot, Base):
     __table_args__ = (
         queue_constraint(__tablename__),
         Index("ix_scoring_pending", "transaction_id", postgresql_where=text("NOT projected")),
+        Index("ix_scoring_pending_created_at", "created_at", postgresql_where=text("NOT projected")),
         Index(
             "ix_scoring_lease", "lease_until", "created_at", "transaction_id", postgresql_where=text("NOT published")
         ),

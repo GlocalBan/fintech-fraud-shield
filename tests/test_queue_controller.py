@@ -57,7 +57,7 @@ def test_queue_roundtrip(stack):
         try:
             async with db.session() as session:
                 revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
-                assert revision.startswith("0009" if present else "0005")
+                assert revision == ("0010_outbox_pending_age" if present else "0005_outbox_lease_and_sink_index")
                 rows = (
                     await session.execute(
                         text("""SELECT column_name, is_nullable,column_default::float
@@ -79,12 +79,14 @@ def test_queue_roundtrip(stack):
         command.upgrade(cfg, "head")
     asyncio.run(check(True))
     command.check(cfg)
-    print("0009 -> 0005 -> head defaults 0/4, Alembic check passed")
+    print("0010 -> 0005 -> head defaults 0/4, Alembic check passed")
 
 
 @pytest.mark.asyncio
 async def test_throttle_and_replay(live, monkeypatch):
     client, state = live
+    # Keep the warm-path command budget independent of Docker round-trip latency.
+    monkeypatch.setattr("backend.app.services.config_cache.TTL", 180.0)
     monkeypatch.setattr(state.registry, "predict", lambda role, row: 0.065)
     calls = []
     original = state.redis.execute_command

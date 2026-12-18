@@ -90,8 +90,10 @@ def migration_roundtrip(compose, sql):
         assert current.startswith(revision)
         print("alembic", action, target, "exit=0", current, flush=True)
 
-    migrate("upgrade", "head", "0009_")
-    migrate("downgrade", "-2", "0007_")
+    base = "0009_outbox_isolated_columns"
+    head = "0010_outbox_pending_age"
+    migrate("upgrade", base, base)
+    migrate("downgrade", "0007_config_epoch_sequence", "0007_")
     # Seed a PR-17 shaped outbox at the expanded schema boundary on this disposable DB.
     sql("""WITH tx AS (
         INSERT INTO transactions(id,external_tx_id,idempotency_key,card_uid,amount,tx_timestamp)
@@ -99,12 +101,22 @@ def migration_roundtrip(compose, sql):
     ) INSERT INTO scoring_outbox(transaction_id,request_hash,payload)
       SELECT id,repeat('a',64),'{"decision":"REVIEW","_policy":{},"_traceparent":"probe","_chronon_snapshot":{"check":1}}'::jsonb
       FROM tx""")
-    migrate("upgrade", "head", "0009_")
+    migrate("upgrade", base, base)
     assert (
         sql("""SELECT traceparent,chronon_snapshot->>'check',payload='{"decision":"REVIEW","_policy":{}}'::jsonb
                   FROM scoring_outbox""")
         == "probe|1|t"
     )
+    valid = """SELECT indisvalid AND indisready FROM pg_index
+               WHERE indexrelid=to_regclass('ix_scoring_pending_created_at')"""
+    migrate("upgrade", head, head)
+    assert sql(valid) == "t"
+    migrate("downgrade", base, base)
+    assert sql("SELECT to_regclass('ix_scoring_pending_created_at') IS NULL") == "t"
+    assert sql("SELECT traceparent,chronon_snapshot->>'check' FROM scoring_outbox") == "probe|1"
+    migrate("upgrade", "head", head)
+    assert sql(valid) == "t"
+    print("0010 concurrent index roundtrip PASS", flush=True)
     sql("""DELETE FROM scoring_outbox WHERE transaction_id IN (SELECT id FROM transactions WHERE external_tx_id='migration-probe');
            DELETE FROM transactions WHERE external_tx_id='migration-probe'""")
     print("0009 private columns backfill PASS", flush=True)
