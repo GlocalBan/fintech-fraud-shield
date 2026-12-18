@@ -1,0 +1,38 @@
+seed: 42
+development_sha256: d67f174868b0227af417560cd20ea58373a1d5696f9d23025f8f30095b4ccd9c
+train_days: [0, 42]
+calibration_days: [75, 89]
+eval_days: [122, 137]
+canary_days: [140, 152]
+psmt_days: 30
+embargo_sec: 259200
+holdout_start_sec: 13151880
+graph:
+  window_sec: [86400, 604800]
+  edge_limit: 500
+  max_fanout: 256
+discovery:
+  hub_quantile: 0.9
+  mix_alpha: 0.5
+  min_shift_sd: 0.25
+study:
+  max_depth: 5
+  min_samples_leaf: 60
+  study_repetitions: 1000
+  test_repetitions: 30
+  synthetic_per_day: 400
+tail:
+  estimators: 80
+  l2: 1.0
+  max_depth: 2
+  min_samples_leaf: 100
+  min_positives_leaf: 10
+  min_calibration_positives: 10
+  offsets: [0, -0.01, 0.01, -0.05, 0.05, -0.1, 0.1, -0.2, 0.2, -0.3, 0.3, -0.5, 0.5, -1, 1]
+  ni_margin: 0.02
+slices:
+  top_k: 5
+  min_rows: 100
+  min_positives: 10
+  min_days: 5
+  relative_cap: 0.05
