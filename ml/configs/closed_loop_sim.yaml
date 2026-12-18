@@ -1,0 +1,24 @@
+seed: 42
+replay_sha256: cacd7999d4a084c117c1cec4f2e3f9e0f909a7db1f3c3be1f3886cf53cb76b7a
+development_sha256: d67f174868b0227af417560cd20ea58373a1d5696f9d23025f8f30095b4ccd9c
+psmt_days: 30
+mean_delay_days: 30
+horizons: [7, 14, 30, 60]
+k: 100
+queue:
+  target: 10
+  capacity: 20
+  step: 0.25
+  trust_region_delta: 0.05
+  burst_ticks: 30
+  budget: 60
+drift:
+  log_odds_shift: [0.0, 0.05, 0.10, 0.20, 0.40]
+  repetitions: 1000
+  looks: 3
+  per_look: 400
+age:
+  start_day: 80
+  periods: 4
+  interval_days: 14
+  bootstrap: 1000
